@@ -474,8 +474,8 @@ class HostBridgeService : Service() {
                         ) {
                             val res = JSONObject().apply {
                                 put("type", "USSD_RESULT")
-                                put("code", ussd)
-                                put("response", response?.toString() ?: "پاسخی دریافت نشد")
+                                put("code", request ?: ussd)
+                                put("response", response?.toString() ?: "")
                             }
                             sendEncryptedToClients(res.toString())
                         }
@@ -487,20 +487,31 @@ class HostBridgeService : Service() {
                         ) {
                             val res = JSONObject().apply {
                                 put("type", "USSD_RESULT")
-                                put("code", ussd)
-                                put("response", "اجرای کد USSD ناموفق بود (کد خطا: $failureCode)")
+                                put("code", request ?: ussd)
+                                put("response", "خطا در اجرای کد دستوری (کد $failureCode)")
                             }
                             sendEncryptedToClients(res.toString())
                         }
                     },
-                    Handler(Looper.getMainLooper())
+                    android.os.Handler(android.os.Looper.getMainLooper())
                 )
-                return
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                sendFeedback("خطا در USSD: ${e.message}")
+            }
+        } else {
+            try {
+                val encoded = ussd.trim().replace("#", android.net.Uri.encode("#"))
+                val intent = Intent(Intent.ACTION_CALL, android.net.Uri.parse("tel:$encoded")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                onHostLog?.invoke("اجرای کد USSD: $ussd")
+            } catch (e: Exception) {
+                sendFeedback("خطا در اجرای USSD: ${e.message}")
             }
         }
-        placeCallCompat(ussd)
     }
+
 
     private fun sendSmsCompat(phone: String, message: String, simSlot: Int = -1) {
         try {
