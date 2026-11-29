@@ -752,6 +752,7 @@ class MainActivity : AppCompatActivity() {
                 val card = cardContainer()
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 val info = LinearLayout(this).apply {
@@ -760,15 +761,16 @@ class MainActivity : AppCompatActivity() {
                 }
                 info.addView(TextView(this).apply {
                     text = c.name
-                    textSize = 14f
+                    textSize = 14.5f
                     setTextColor(colText)
                     setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.LEFT
                 })
                 info.addView(TextView(this).apply {
-                    text = "\u2066\u200E${c.phone}\u2069"
+                    text = "\u2066\u200E${c.phone.trim()}\u2069"
                     textDirection = View.TEXT_DIRECTION_LTR
                     gravity = Gravity.LEFT
-                    textSize = 12f
+                    textSize = 12.5f
                     setTextColor(colSubText)
                 })
                 row.addView(info)

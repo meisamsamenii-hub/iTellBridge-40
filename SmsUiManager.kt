@@ -507,8 +507,11 @@ class SmsUiManager(
     private fun openChat(address: String) {
         activeChatAddress = address
         val name = resolveContactName(address)
-        chatHeaderTitle.text = name ?: address
-        chatHeaderSub.text = if (name != null) address else "پیامک سیم‌کارت گوشی اول"
+        val ltrAddr = "\u2066\u200E${address.trim()}\u2069"
+        chatHeaderTitle.text = name ?: ltrAddr
+        chatHeaderTitle.textDirection = if (name != null) View.TEXT_DIRECTION_ANY_RTL else View.TEXT_DIRECTION_LTR
+        chatHeaderSub.text = if (name != null) ltrAddr else "پیامک سیم‌کارت گوشی اول"
+        chatHeaderSub.textDirection = if (name != null) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_ANY_RTL
         threadsPage.visibility = View.GONE
         chatPage.visibility = View.VISIBLE
         renderActiveChatMessages(scrollToBottom = true)
@@ -564,11 +567,17 @@ class SmsUiManager(
             }
         }
 
+        val maxBubbleWidth = (context.resources.displayMetrics.widthPixels * 0.76f).toInt()
         val bodyTv = TextView(context).apply {
             text = msg.body
             textSize = 14.5f
             setTextColor(Color.WHITE)
-            setTextIsSelectable(true)
+            maxWidth = maxBubbleWidth
+            setLineSpacing(dp(3).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         bubble.addView(bodyTv)
 
