@@ -1194,13 +1194,22 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(colSurface)
             setPadding(dp(4), dp(8), dp(4), dp(10))
         }
-        val labels = listOf("داشبورد", "تماس", "پیامک", "مخاطبین", "گزارشات")
-        labels.forEachIndexed { idx, label ->
+        val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
+        val tabItems = if (isHost) {
+            listOf(Pair(0, "داشبورد"), Pair(4, "گزارشات"))
+        } else {
+            listOf(Pair(0, "داشبورد"), Pair(1, "تماس"), Pair(2, "پیامک"), Pair(3, "مخاطبین"), Pair(4, "گزارشات"))
+        }
+        navButtons.clear()
+        for ((tabIdx, label) in tabItems) {
             val tv = TextView(this).apply {
-                text = label; textSize = 11.5f; gravity = Gravity.CENTER
+                text = label
+                tag = tabIdx
+                textSize = if (isHost) 13f else 11.5f
+                gravity = Gravity.CENTER
                 setPadding(dp(2), dp(10), dp(2), dp(10))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
-                setOnClickListener { switchTab(idx) }
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(6), 0, dp(6), 0) }
+                setOnClickListener { switchTab(tabIdx) }
             }
             navButtons.add(tv)
             nav.addView(tv)
@@ -1209,19 +1218,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(index: Int) {
-        activeTab = index
-        if (index == 1) {
+        val safeIndex = if (deviceRole == RoleOnboardingManager.ROLE_HOST && index in 1..3) 0 else index
+        activeTab = safeIndex
+        if (safeIndex == 1) {
             ClientBridgeService.clearMissedCalls(this)
             updateSmsNavBadge()
         }
-        tabDashboard.visibility = if (index == 0) View.VISIBLE else View.GONE
-        tabCalls.visibility = if (index == 1) View.VISIBLE else View.GONE
-        tabSms.visibility = if (index == 2) View.VISIBLE else View.GONE
-        tabContacts.visibility = if (index == 3) View.VISIBLE else View.GONE
-        tabLogs.visibility = if (index == 4) View.VISIBLE else View.GONE
+        tabDashboard.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
+        tabCalls.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
+        tabSms.visibility = if (safeIndex == 2) View.VISIBLE else View.GONE
+        tabContacts.visibility = if (safeIndex == 3) View.VISIBLE else View.GONE
+        tabLogs.visibility = if (safeIndex == 4) View.VISIBLE else View.GONE
 
-        navButtons.forEachIndexed { i, tv ->
-            if (i == index) {
+        navButtons.forEach { tv ->
+            val btnTabIdx = (tv.tag as? Int) ?: -1
+            if (btnTabIdx == safeIndex) {
                 tv.setTextColor(Color.WHITE); tv.setTypeface(null, Typeface.BOLD); tv.background = roundedBg(colAccent, 12)
             } else {
                 tv.setTextColor(colSubText); tv.setTypeface(null, Typeface.NORMAL); tv.background = null
@@ -1292,10 +1303,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSmsNavBadge() {
+        if (deviceRole == RoleOnboardingManager.ROLE_HOST) return
         runOnUiThread {
-            if (navButtons.size > 1) {
+            val callBtn = navButtons.firstOrNull { (it.tag as? Int) == 1 }
+            if (callBtn != null) {
                 val missed = ClientBridgeService.getMissedCallsCount(this)
-                navButtons[1].text = if (missed > 0) "تماس ($missed)" else "تماس"
+                callBtn.text = if (missed > 0) "تماس ($missed)" else "تماس"
             }
         }
     }
