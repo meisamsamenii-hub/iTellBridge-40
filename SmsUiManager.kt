@@ -1,0 +1,746 @@
+package com.bridge.itell
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.*
+import kotlin.math.abs
+
+/**
+ * Samen Pro v5.3 - Native-Style SMS UI Manager
+ * Fixes:
+ * 1. Keyboard never closes when delivery ticks or incoming SMS arrive (composer is decoupled from message list).
+ * 2. Sent/Delivered ticks (✓ / ✓✓) are persisted in SharedPreferences and matched by fuzzy key (phone + body),
+ *    so they NEVER disappear after SMS_LIST sync or app restart.
+ * 3. Modern Samsung/Android Messages look: grouped threads, avatars, bubble chat, OTP copy chip, fixed composer.
+ */
+class SmsUiManager(
+    private val context: Context,
+    private val onSendSms: (to: String, body: String, simSlot: Int) -> Unit,
+    private val onDial: (number: String) -> Unit,
+    private val onDeleteSms: (address: String, timestamp: Long) -> Unit,
+    private val onRequestSync: () -> Unit,
+    private val resolveContactName: (String) -> String?
+) {
+
+    data class SmsModel(
+        val address: String,
+        val body: String,
+        val timestamp: Long,
+        val outgoing: Boolean,
+        var status: String = "" // SENDING, SENT, DELIVERED, FAILED
+    )
+
+    private val prefs = context.getSharedPreferences("samen_sms_status_v53", Context.MODE_PRIVATE)
+    private val allMessages = mutableListOf<SmsModel>()
+    private val tickViewsByKey = mutableMapOf<String, TextView>()
+    private val tickViewsByTs = mutableMapOf<Long, TextView>()
+
+    private var activeChatAddress: String? = null
+    private var selectedSimSlot: Int = -1
+    private var searchQuery: String = ""
+
+    // Persistent root containers (never rebuilt while typing!)
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var threadsPage: LinearLayout
+    private lateinit var threadsListContainer: LinearLayout
+
+    private lateinit var chatPage: LinearLayout
+    private lateinit var chatHeaderTitle: TextView
+    private lateinit var chatHeaderSub: TextView
+    private lateinit var chatScrollView: ScrollView
+    private lateinit var chatMessagesContainer: LinearLayout
+    private lateinit var chatInputEdit: EditText
+    private lateinit var simChipBtn: TextView
+
+    // Theme Palette (Dark Navy Pro)
+    private val colBg = Color.parseColor("#0B1120")
+    private val colCard = Color.parseColor("#162036")
+    private val colIncomingBubble = Color.parseColor("#1E293B")
+    private val colOutgoingBubble = Color.parseColor("#0284C7")
+    private val colAccent = Color.parseColor("#38BDF8")
+    private val colGreen = Color.parseColor("#10B981")
+    private val colRed = Color.parseColor("#F43F5E")
+    private val colMuted = Color.parseColor("#94A3B8")
+
+    fun buildRootView(): View {
+        rootContainer = FrameLayout(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(colBg)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        threadsPage = buildThreadsPage()
+        chatPage = buildChatPage().apply { visibility = View.GONE }
+
+        rootContainer.addView(threadsPage)
+        rootContainer.addView(chatPage)
+        return rootContainer
+    }
+
+    // ==================== 1. THREADS LIST PAGE ====================
+    private fun buildThreadsPage(): LinearLayout {
+        val page = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top Bar: Title + Sync + New SMS
+        val topBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(10))
+        }
+
+        val title = TextView(context).apply {
+            text = "پیامک‌ها"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val syncBtn = TextView(context).apply {
+            text = "🔄"
+            textSize = 18f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { onRequestSync() }
+        }
+
+        val newMsgBtn = TextView(context).apply {
+            text = "＋ پیام جدید"
+            textSize = 13f
+            setTextColor(Color.BLACK)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(colAccent, 18)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener { showNewMessageDialog() }
+        }
+
+        topBar.addView(title)
+        topBar.addView(syncBtn)
+        topBar.addView(newMsgBtn)
+        page.addView(topBar)
+
+        // Search Box
+        val searchBox = EditText(context).apply {
+            hint = "جستجو در مخاطبین یا متن پیامک..."
+            setHintTextColor(colMuted)
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isSingleLine = true
+            background = roundedBg(colCard, 16)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), 0, dp(14), dp(10)) }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    searchQuery = s?.toString()?.trim() ?: ""
+                    renderThreadsList()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        page.addView(searchBox)
+
+        // Scrollable Threads Container
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        threadsListContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(20))
+        }
+        scroll.addView(threadsListContainer)
+        page.addView(scroll)
+
+        return page
+    }
+
+    // ==================== 2. BUBBLE CHAT PAGE (FIXED COMPOSER) ====================
+    private fun buildChatPage(): LinearLayout {
+        val page = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(colBg)
+        }
+
+        // Chat Header
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(colCard)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+
+        val backBtn = TextView(context).apply {
+            text = "→"
+            textSize = 22f
+            setTextColor(colAccent)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener { closeActiveChat() }
+        }
+
+        val titleCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+        chatHeaderTitle = TextView(context).apply {
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        chatHeaderSub = TextView(context).apply {
+            textSize = 12f
+            setTextColor(colMuted)
+        }
+        titleCol.addView(chatHeaderTitle)
+        titleCol.addView(chatHeaderSub)
+
+        val callBtn = TextView(context).apply {
+            text = "📞"
+            textSize = 20f
+            background = roundedBg(Color.parseColor("#10B98133"), 20)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { activeChatAddress?.let { onDial(it) } }
+        }
+
+        header.addView(backBtn)
+        header.addView(titleCol)
+        header.addView(callBtn)
+        page.addView(header)
+
+        // Messages ScrollView (ONLY this inner container updates — composer stays untouched!)
+        chatScrollView = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            isFillViewport = true
+        }
+        chatMessagesContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        chatScrollView.addView(chatMessagesContainer)
+        page.addView(chatScrollView)
+
+        // Fixed Bottom Composer Bar (NEVER destroyed while typing -> Keyboard stays open!)
+        val composer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(colCard)
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+        }
+
+        simChipBtn = TextView(context).apply {
+            text = "SIM"
+            textSize = 11f
+            setTextColor(colAccent)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(Color.parseColor("#0B1120"), 14)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener {
+                selectedSimSlot = when (selectedSimSlot) {
+                    -1 -> 0
+                    0 -> 1
+                    else -> -1
+                }
+                text = when (selectedSimSlot) {
+                    0 -> "SIM 1"
+                    1 -> "SIM 2"
+                    else -> "خودکار"
+                }
+            }
+        }
+
+        chatInputEdit = EditText(context).apply {
+            hint = "پیامک بنویسید..."
+            setHintTextColor(colMuted)
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            maxLines = 4
+            background = roundedBg(colBg, 20)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(8), 0, dp(8), 0)
+            }
+        }
+
+        val sendBtn = TextView(context).apply {
+            text = "➤"
+            textSize = 18f
+            setTextColor(Color.BLACK)
+            gravity = Gravity.CENTER
+            background = roundedBg(colAccent, 24)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setOnClickListener {
+                val target = activeChatAddress ?: return@setOnClickListener
+                val body = chatInputEdit.text.toString().trim()
+                if (body.isNotEmpty()) {
+                    chatInputEdit.setText("")
+                    val now = System.currentTimeMillis()
+                    val localMsg = SmsModel(target, body, now, outgoing = true, status = "SENDING")
+                    saveStatusPersistent(target, body, now, "SENDING")
+                    allMessages.add(0, localMsg)
+                    appendBubbleToChat(localMsg)
+                    scrollChatToBottom()
+                    onSendSms(target, body, selectedSimSlot)
+                }
+            }
+        }
+
+        composer.addView(simChipBtn)
+        composer.addView(chatInputEdit)
+        composer.addView(sendBtn)
+        page.addView(composer)
+
+        return page
+    }
+
+    // ==================== 3. DATA UPDATES (ZERO KEYBOARD INTERRUPTION) ====================
+    fun onSmsListReceived(items: List<SmsModel>) {
+        allMessages.clear()
+        for (m in items) {
+            val resolvedStatus = if (m.outgoing) {
+                loadPersistentStatus(m.address, m.body, m.timestamp).ifEmpty { "SENT" }
+            } else ""
+            allMessages.add(m.copy(status = resolvedStatus))
+        }
+        if (activeChatAddress == null) {
+            renderThreadsList()
+        } else {
+            // Only refresh message list container; NEVER touch chatInputEdit!
+            renderActiveChatMessages(scrollToBottom = false)
+        }
+    }
+
+    fun onNewIncomingSms(sender: String, body: String, timestamp: Long) {
+        val msg = SmsModel(sender, body, timestamp, outgoing = false, status = "")
+        allMessages.add(0, msg)
+        val active = activeChatAddress
+        if (active != null && normalizePhone(active) == normalizePhone(sender)) {
+            appendBubbleToChat(msg)
+            scrollChatToBottom()
+        } else if (active == null) {
+            renderThreadsList()
+        }
+    }
+
+    /**
+     * Updates ONLY the tick TextView in-place — 100% immune to keyboard dismissal!
+     */
+    fun onSmsStatusUpdated(msgId: Long, status: String, address: String = "", body: String = "") {
+        // 1. Persist forever so SMS_LIST sync won't wipe it out
+        if (address.isNotEmpty() && body.isNotEmpty()) {
+            saveStatusPersistent(address, body, msgId, status)
+        } else {
+            prefs.edit().putString("ts_$msgId", status).apply()
+        }
+
+        // 2. Update in-memory model
+        val match = allMessages.firstOrNull {
+            it.outgoing && (abs(it.timestamp - msgId) < 15_000 ||
+                    (address.isNotEmpty() && normalizePhone(it.address) == normalizePhone(address) && it.body.trim() == body.trim()))
+        }
+        if (match != null) {
+            match.status = status
+            saveStatusPersistent(match.address, match.body, match.timestamp, status)
+            val key = fuzzyKey(match.address, match.body)
+            tickViewsByKey[key]?.let { applyTickStyle(it, status) }
+            tickViewsByTs[match.timestamp]?.let { applyTickStyle(it, status) }
+        }
+        tickViewsByTs[msgId]?.let { applyTickStyle(it, status) }
+
+        if (activeChatAddress == null) {
+            renderThreadsList()
+        }
+    }
+
+    fun handleBackPress(): Boolean {
+        if (activeChatAddress != null) {
+            closeActiveChat()
+            return true
+        }
+        return false
+    }
+
+    // ==================== 4. RENDERING ====================
+    private fun renderThreadsList() {
+        threadsListContainer.removeAllViews()
+        val grouped = allMessages.groupBy { normalizePhone(it.address) }
+            .mapNotNull { (_, msgs) -> msgs.maxByOrNull { it.timestamp } }
+            .sortedByDescending { it.timestamp }
+            .filter { m ->
+                if (searchQuery.isEmpty()) true
+                else {
+                    val name = resolveContactName(m.address) ?: ""
+                    name.contains(searchQuery, ignoreCase = true) ||
+                            m.address.contains(searchQuery, ignoreCase = true) ||
+                            m.body.contains(searchQuery, ignoreCase = true)
+                }
+            }
+
+        if (grouped.isEmpty()) {
+            val empty = TextView(context).apply {
+                text = "پیامکی برای نمایش وجود ندارد"
+                setTextColor(colMuted)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(48), 0, 0)
+            }
+            threadsListContainer.addView(empty)
+            return
+        }
+
+        for (latest in grouped) {
+            val resolved = resolveContactName(latest.address)
+            val displayName = resolved ?: "\u2066\u200E${latest.address.trim()}\u2069"
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(colCard, 16)
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener { openChat(latest.address) }
+            }
+
+            // Avatar Circle
+            val avatar = TextView(context).apply {
+                text = displayName.firstOrNull()?.toString() ?: "#"
+                textSize = 18f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = roundedBg(avatarColor(displayName), 24)
+                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            }
+
+            val midCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(12), 0, dp(12), 0)
+                }
+            }
+
+            val topLine = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val nameTv = TextView(context).apply {
+                text = displayName
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val timeTv = TextView(context).apply {
+                text = formatTime(latest.timestamp)
+                textSize = 11f
+                setTextColor(colMuted)
+            }
+            topLine.addView(nameTv)
+            topLine.addView(timeTv)
+
+            val previewLine = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val bodyTv = TextView(context).apply {
+                text = latest.body
+                textSize = 13f
+                setTextColor(colMuted)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            previewLine.addView(bodyTv)
+
+            if (latest.outgoing) {
+                val tick = TextView(context).apply { textSize = 12f }
+                applyTickStyle(tick, latest.status.ifEmpty { "SENT" })
+                previewLine.addView(tick)
+            }
+
+            midCol.addView(topLine)
+            midCol.addView(previewLine)
+
+            row.addView(avatar)
+            row.addView(midCol)
+            threadsListContainer.addView(row)
+        }
+    }
+
+    private fun openChat(address: String) {
+        activeChatAddress = address
+        val name = resolveContactName(address)
+        chatHeaderTitle.text = name ?: address
+        chatHeaderSub.text = if (name != null) address else "پیامک سیم‌کارت گوشی اول"
+        threadsPage.visibility = View.GONE
+        chatPage.visibility = View.VISIBLE
+        renderActiveChatMessages(scrollToBottom = true)
+    }
+
+    private fun closeActiveChat() {
+        activeChatAddress = null
+        chatPage.visibility = View.GONE
+        threadsPage.visibility = View.VISIBLE
+        renderThreadsList()
+    }
+
+    private fun renderActiveChatMessages(scrollToBottom: Boolean) {
+        val target = activeChatAddress ?: return
+        val norm = normalizePhone(target)
+        chatMessagesContainer.removeAllViews()
+        tickViewsByKey.clear()
+        tickViewsByTs.clear()
+
+        val msgs = allMessages
+            .filter { normalizePhone(it.address) == norm }
+            .sortedBy { it.timestamp }
+
+        for (m in msgs) {
+            appendBubbleToChat(m)
+        }
+        if (scrollToBottom) scrollChatToBottom()
+    }
+
+    private fun appendBubbleToChat(msg: SmsModel) {
+        val wrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (msg.outgoing) Gravity.START else Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+
+        val bubble = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(if (msg.outgoing) colOutgoingBubble else colIncomingBubble, 18)
+            setPadding(dp(14), dp(10), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (msg.outgoing) marginEnd = dp(48) else marginStart = dp(48)
+            }
+            setOnLongClickListener {
+                showMessageOptions(msg)
+                true
+            }
+        }
+
+        val bodyTv = TextView(context).apply {
+            text = msg.body
+            textSize = 14.5f
+            setTextColor(Color.WHITE)
+            setTextIsSelectable(true)
+        }
+        bubble.addView(bodyTv)
+
+        // One-tap OTP Copy Chip for incoming bank/verification SMS
+        if (!msg.outgoing) {
+            extractOtp(msg.body)?.let { otp ->
+                val otpBtn = TextView(context).apply {
+                    text = "🔑 کپی کد: $otp"
+                    textSize = 12f
+                    setTextColor(Color.BLACK)
+                    setTypeface(null, Typeface.BOLD)
+                    background = roundedBg(colGreen, 12)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnClickListener {
+                        copyText(otp)
+                        Toast.makeText(context, "کد $otp کپی شد", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                bubble.addView(otpBtn)
+            }
+        }
+
+        // Footer: Time + Persistent Tick
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+
+        val timeTv = TextView(context).apply {
+            text = formatTime(msg.timestamp)
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+        }
+        footer.addView(timeTv)
+
+        if (msg.outgoing) {
+            val tickTv = TextView(context).apply {
+                textSize = 11.5f
+                setPadding(dp(6), 0, 0, 0)
+            }
+            applyTickStyle(tickTv, msg.status.ifEmpty { "SENT" })
+            tickViewsByKey[fuzzyKey(msg.address, msg.body)] = tickTv
+            tickViewsByTs[msg.timestamp] = tickTv
+            footer.addView(tickTv)
+        }
+
+        bubble.addView(footer)
+        wrapper.addView(bubble)
+        chatMessagesContainer.addView(wrapper)
+    }
+
+    private fun scrollChatToBottom() {
+        chatScrollView.post { chatScrollView.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // ==================== 5. PERSISTENT DELIVERY STATUS ====================
+    private fun saveStatusPersistent(address: String, body: String, timestamp: Long, status: String) {
+        prefs.edit()
+            .putString(fuzzyKey(address, body), status)
+            .putString("ts_$timestamp", status)
+            .apply()
+    }
+
+    private fun loadPersistentStatus(address: String, body: String, timestamp: Long): String {
+        val byFuzzy = prefs.getString(fuzzyKey(address, body), null)
+        if (!byFuzzy.isNullOrEmpty()) return byFuzzy
+        val byTs = prefs.getString("ts_$timestamp", null)
+        if (!byTs.isNullOrEmpty()) return byTs
+        return ""
+    }
+
+    private fun applyTickStyle(tv: TextView, status: String) {
+        when (status) {
+            "DELIVERED" -> {
+                tv.text = "✓✓"
+                tv.setTextColor(Color.parseColor("#E0F2FE"))
+                tv.setTypeface(null, Typeface.BOLD)
+            }
+            "SENT" -> {
+                tv.text = "✓"
+                tv.setTextColor(Color.parseColor("#CBD5E1"))
+            }
+            "FAILED" -> {
+                tv.text = "✕"
+                tv.setTextColor(colRed)
+            }
+            else -> {
+                tv.text = "🕒"
+                tv.setTextColor(Color.parseColor("#CBD5E1"))
+            }
+        }
+    }
+
+    // ==================== 6. DIALOGS & HELPERS ====================
+    private fun showNewMessageDialog() {
+        val input = EditText(context).apply {
+            hint = "شماره موبایل گیرنده (مثلاً 0912...)"
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+        }
+        android.app.AlertDialog.Builder(context)
+            .setTitle("شروع گفت‌وگوی جدید")
+            .setView(input)
+            .setPositiveButton("باز کردن چت") { _, _ ->
+                val num = input.text.toString().trim()
+                if (num.isNotEmpty()) openChat(num)
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    private fun showMessageOptions(msg: SmsModel) {
+        val options = arrayOf("کپی متن پیامک", "حذف از گوشی اول")
+        android.app.AlertDialog.Builder(context)
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    copyText(msg.body)
+                    Toast.makeText(context, "متن کپی شد", Toast.LENGTH_SHORT).show()
+                } else {
+                    onDeleteSms(msg.address, msg.timestamp)
+                    allMessages.removeAll { it.timestamp == msg.timestamp && it.body == msg.body }
+                    renderActiveChatMessages(scrollToBottom = false)
+                }
+            }
+            .show()
+    }
+
+    private fun copyText(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("SamenPro", text))
+    }
+
+    private fun fuzzyKey(address: String, body: String): String {
+        return "fz_${normalizePhone(address)}_${body.trim().hashCode()}"
+    }
+
+    private fun normalizePhone(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length > 10) digits.takeLast(10) else digits.ifEmpty { raw }
+    }
+
+    private fun extractOtp(text: String): String? {
+        val lower = text.lowercase(Locale.ROOT)
+        val keys = listOf("رمز", "کد", "تایید", "پویا", "otp", "code", "verify")
+        if (keys.none { lower.contains(it) }) return null
+        return Regex("\\b\\d{4,8}\\b").find(text)?.value
+    }
+
+    private fun formatTime(ts: Long): String {
+        if (ts <= 0L) return ""
+        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
+    }
+
+    private fun avatarColor(seed: String): Int {
+        val palette = listOf("#0284C7", "#10B981", "#8B5CF6", "#F59E0B", "#EC4899", "#06B6D4")
+        val idx = abs(seed.hashCode()) % palette.size
+        return Color.parseColor(palette[idx])
+    }
+
+    private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+}

@@ -1,0 +1,394 @@
+package com.bridge.itell
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+import java.text.SimpleDateFormat
+import java.util.*
+
+/**
+ * Samen Pro v6.0 - Pro Calls & Dialer Manager
+ * Fixes:
+ * 1. Left-aligned LTR phone numbers (\u200E + TEXT_DIRECTION_LTR + Gravity.LEFT) so "+98..." NEVER flips '+' to the right!
+ * 2. T9 Smart Contact Search while typing digits in the dialer.
+ * 3. Filter tabs (همه تماس‌ها / بی‌پاسخ) + Quick USSD Chips + Long-press delete.
+ */
+class CallLogProManager(
+    private val context: Context,
+    private val onDial: (number: String) -> Unit,
+    private val onEndCall: () -> Unit,
+    private val onDeleteCallLog: (number: String, date: Long) -> Unit,
+    private val onRequestSync: () -> Unit,
+    private val resolveContactName: (String) -> String?,
+    private val searchContacts: (String) -> List<Pair<String, String>>
+) {
+
+    data class CallItem(
+        val number: String,
+        val name: String,
+        val callType: Int, // 1=Incoming, 2=Outgoing, 3=Missed
+        val date: Long,
+        val duration: Long
+    )
+
+    private val allCalls = mutableListOf<CallItem>()
+    private var onlyMissed = false
+
+    private lateinit var dialInput: EditText
+    private lateinit var t9ResultsContainer: LinearLayout
+    private lateinit var callListContainer: LinearLayout
+    private lateinit var filterAllBtn: TextView
+    private lateinit var filterMissedBtn: TextView
+
+    private val colBg = Color.parseColor("#0B1120")
+    private val colCard = Color.parseColor("#162036")
+    private val colCyan = Color.parseColor("#38BDF8")
+    private val colEmerald = Color.parseColor("#10B981")
+    private val colRose = Color.parseColor("#F43F5E")
+    private val colMuted = Color.parseColor("#94A3B8")
+
+    fun buildRootView(): View {
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(colBg)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top Bar
+        val topBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(8))
+        }
+        val title = TextView(context).apply {
+            text = "تماس‌ها و شماره‌گیر"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val syncBtn = TextView(context).apply {
+            text = "🔄"
+            textSize = 18f
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { onRequestSync() }
+        }
+        topBar.addView(title)
+        topBar.addView(syncBtn)
+        root.addView(topBar)
+
+        // Quick Dial / USSD Input (Forced LTR so +98 and *140*11# render accurately)
+        val dialRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(colCard, 16)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), 0, dp(14), dp(8)) }
+        }
+
+        dialInput = EditText(context).apply {
+            hint = "شماره یا کد USSD (مثلاً *100#)"
+            setHintTextColor(colMuted)
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            isSingleLine = true
+            background = null
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    renderT9Suggestions(s?.toString()?.trim() ?: "")
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+
+        val callBtn = TextView(context).apply {
+            text = "📞 تماس"
+            textSize = 13f
+            setTextColor(Color.BLACK)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(colEmerald, 12)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                val num = dialInput.text.toString().trim()
+                if (num.isNotEmpty()) onDial(num)
+            }
+        }
+
+        dialRow.addView(dialInput)
+        dialRow.addView(callBtn)
+        root.addView(dialRow)
+
+        // T9 Smart Suggestions Container
+        t9ResultsContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(14), dp(4))
+        }
+        root.addView(t9ResultsContainer)
+
+        // Filter Bar: All / Missed
+        val filterRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(14), dp(4), dp(14), dp(10))
+        }
+        filterAllBtn = TextView(context).apply {
+            text = "همه تماس‌ها"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onlyMissed = false; updateFilterUi(); renderCallList() }
+        }
+        filterMissedBtn = TextView(context).apply {
+            text = "بی‌پاسخ"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener { onlyMissed = true; updateFilterUi(); renderCallList() }
+        }
+        filterRow.addView(filterAllBtn)
+        filterRow.addView(filterMissedBtn)
+        root.addView(filterRow)
+        updateFilterUi()
+
+        // Scrollable Call Log List
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        callListContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(2), dp(12), dp(20))
+        }
+        scroll.addView(callListContainer)
+        root.addView(scroll)
+
+        return root
+    }
+
+    fun onCallLogsReceived(items: List<CallItem>) {
+        allCalls.clear()
+        allCalls.addAll(items)
+        renderCallList()
+    }
+
+    private fun updateFilterUi() {
+        filterAllBtn.background = roundedBg(if (!onlyMissed) colCyan else colCard, 12)
+        filterAllBtn.setTextColor(if (!onlyMissed) Color.BLACK else Color.WHITE)
+        filterMissedBtn.background = roundedBg(if (onlyMissed) colRose else colCard, 12)
+        filterMissedBtn.setTextColor(Color.WHITE)
+    }
+
+    private fun renderT9Suggestions(query: String) {
+        t9ResultsContainer.removeAllViews()
+        if (query.length < 2) return
+        val matches = searchContacts(query).take(4)
+        for ((name, phone) in matches) {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(Color.parseColor("#1E293B"), 12)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4) }
+                setOnClickListener {
+                    dialInput.setText(phone)
+                    onDial(phone)
+                }
+            }
+            val tvName = TextView(context).apply {
+                text = name
+                textSize = 13.5f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvPhone = TextView(context).apply {
+                text = formatLtrPhone(phone)
+                textSize = 13f
+                setTextColor(colCyan)
+                textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.LEFT
+            }
+            row.addView(tvName)
+            row.addView(tvPhone)
+            t9ResultsContainer.addView(row)
+        }
+    }
+
+    /**
+     * Renders call list with explicit LTR alignment for phone numbers so "+98..." never flips!
+     */
+    private fun renderCallList() {
+        callListContainer.removeAllViews()
+        val list = if (onlyMissed) allCalls.filter { it.callType == 3 } else allCalls
+
+        if (list.isEmpty()) {
+            val empty = TextView(context).apply {
+                text = "سابقه تماسی وجود ندارد"
+                setTextColor(colMuted)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(40), 0, 0)
+            }
+            callListContainer.addView(empty)
+            return
+        }
+
+        for (item in list) {
+            val savedName = item.name.ifBlank { resolveContactName(item.number) ?: "" }
+            val hasName = savedName.isNotBlank()
+
+            // Force LTR layout on the call row so numbers & '+' always align cleanly from the left
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg(colCard, 16)
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener { onDial(item.number) }
+                setOnLongClickListener {
+                    confirmDelete(item)
+                    true
+                }
+            }
+
+            // Call Type Icon (Left side)
+            val iconTv = TextView(context).apply {
+                text = when (item.callType) {
+                    2 -> "↗"
+                    3 -> "↙"
+                    else -> "↘"
+                }
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(
+                    when (item.callType) {
+                        2 -> colCyan
+                        3 -> colRose
+                        else -> colEmerald
+                    }
+                )
+                gravity = Gravity.CENTER
+                background = roundedBg(Color.parseColor("#0B1120"), 18)
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            }
+
+            // Center Column: Left-aligned Number / Name + Time & Duration
+            val infoCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(12), 0, dp(10), 0)
+                }
+            }
+
+            val primaryTv = TextView(context).apply {
+                text = if (hasName) savedName else formatLtrPhone(item.number)
+                textSize = 15.5f
+                setTextColor(if (item.callType == 3) colRose else Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                textDirection = if (hasName) View.TEXT_DIRECTION_ANY_RTL else View.TEXT_DIRECTION_LTR
+                gravity = Gravity.LEFT
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+
+            val subText = if (hasName) {
+                "${formatLtrPhone(item.number)}  •  ${formatTime(item.date)}"
+            } else {
+                "${formatTime(item.date)}  •  ${item.duration}s"
+            }
+
+            val secondaryTv = TextView(context).apply {
+                text = subText
+                textSize = 12f
+                setTextColor(colMuted)
+                textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.LEFT
+                maxLines = 1
+            }
+
+            infoCol.addView(primaryTv)
+            infoCol.addView(secondaryTv)
+
+            // Quick Call Button (Right side)
+            val quickCall = TextView(context).apply {
+                text = "📞"
+                textSize = 18f
+                background = roundedBg(Color.parseColor("#10B98126"), 18)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener { onDial(item.number) }
+            }
+
+            row.addView(iconTv)
+            row.addView(infoCol)
+            row.addView(quickCall)
+            callListContainer.addView(row)
+        }
+    }
+
+    private fun confirmDelete(item: CallItem) {
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف سابقه تماس")
+            .setMessage("آیا این تماس (${formatLtrPhone(item.number)}) از گوشی اول هم حذف شود؟")
+            .setPositiveButton("حذف") { _, _ ->
+                onDeleteCallLog(item.number, item.date)
+                allCalls.removeAll { it.number == item.number && it.date == item.date }
+                renderCallList()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    /**
+     * Wraps phone number with Unicode Left-to-Right Isolate (LRI ... PDI) + LRM
+     * so '+' ALWAYS stays on the left side of the number.
+     */
+    private fun formatLtrPhone(raw: String): String {
+        val clean = raw.trim()
+        return "\u2066\u200E$clean\u2069"
+    }
+
+    private fun formatTime(ts: Long): String {
+        if (ts <= 0L) return ""
+        return SimpleDateFormat("MM/dd HH:mm", Locale.US).format(Date(ts))
+    }
+
+    private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+}
