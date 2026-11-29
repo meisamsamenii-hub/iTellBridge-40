@@ -73,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedSimSlot = -1
     private var sim1Label = "سیم‌کارت ۱"
     private var sim2Label = "سیم‌کارت ۲"
+    private var activeUssdDialog: AlertDialog? = null
 
     // تایمر تماس زنده
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -297,6 +298,8 @@ class MainActivity : AppCompatActivity() {
         if (!::dashboardPro.isInitialized) return
         bindClientServiceCallbacks()
         updateSmsNavBadge()
+        ClientBridgeService.updateAppIconBadge(this)
+        if (::smsUiManager.isInitialized) smsUiManager.refreshThreads()
         isConnected = ClientBridgeService.isConnected
         connectedHostIp = ClientBridgeService.connectedHostIp
         if (deviceRole == RoleOnboardingManager.ROLE_HOST && HostBridgeService.isRunning) {
@@ -653,7 +656,9 @@ class MainActivity : AppCompatActivity() {
             resolveContactName = { phone ->
                 val resolved = contactsManager.resolveName(phone)
                 if (resolved == phone) null else resolved
-            }
+            },
+            getUnreadCount = { addr -> getUnreadCount(addr) },
+            onThreadOpened = { addr -> clearUnreadCount(addr) }
         )
         return smsUiManager.buildRootView()
     }
@@ -1187,7 +1192,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             builder.setPositiveButton("بستن") { _, _ -> sendEncryptedToHost(JSONObject().put("type", "CMD_USSD_CANCEL").toString()) }
         }
-        builder.show()
+        try { activeUssdDialog?.dismiss() } catch (_: Exception) {}
+        activeUssdDialog = builder.show()
     }
 
     // ==================== ناوبری پایین ====================
@@ -1225,6 +1231,10 @@ class MainActivity : AppCompatActivity() {
         activeTab = safeIndex
         if (safeIndex == 1) {
             ClientBridgeService.clearMissedCalls(this)
+            ClientBridgeService.updateAppIconBadge(this)
+            updateSmsNavBadge()
+        } else if (safeIndex == 2) {
+            if (::smsUiManager.isInitialized) smsUiManager.refreshThreads()
             updateSmsNavBadge()
         }
         tabDashboard.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
@@ -1322,6 +1332,27 @@ class MainActivity : AppCompatActivity() {
         ClientBridgeService.sendEncrypted(plainJson)
     }
 
+    private fun getUnreadCount(address: String): Int {
+        val norm = contactsManager.normalizePhone(address).ifBlank { address }
+        return getSharedPreferences("itell_unread_v4", Context.MODE_PRIVATE).getInt(norm, 0)
+    }
+
+    private fun clearUnreadCount(address: String) {
+        val norm = contactsManager.normalizePhone(address).ifBlank { address }
+        getSharedPreferences("itell_unread_v4", Context.MODE_PRIVATE).edit().remove(norm).apply()
+        updateSmsNavBadge()
+        ClientBridgeService.updateAppIconBadge(this)
+    }
+
+    private fun getTotalUnreadSmsCount(): Int {
+        val all = getSharedPreferences("itell_unread_v4", Context.MODE_PRIVATE).all
+        var total = 0
+        for (v in all.values) {
+            if (v is Int && v > 0) total += v
+        }
+        return total
+    }
+
     private fun updateSmsNavBadge() {
         if (deviceRole == RoleOnboardingManager.ROLE_HOST) return
         runOnUiThread {
@@ -1329,6 +1360,11 @@ class MainActivity : AppCompatActivity() {
             if (callBtn != null) {
                 val missed = ClientBridgeService.getMissedCallsCount(this)
                 callBtn.text = if (missed > 0) "تماس ($missed)" else "تماس"
+            }
+            val smsBtn = navButtons.firstOrNull { (it.tag as? Int) == 2 }
+            if (smsBtn != null) {
+                val totalSms = getTotalUnreadSmsCount()
+                smsBtn.text = if (totalSms > 0) "پیامک ($totalSms)" else "پیامک"
             }
         }
     }

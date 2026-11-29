@@ -32,7 +32,9 @@ class SmsUiManager(
     private val onDial: (number: String) -> Unit,
     private val onDeleteSms: (address: String, timestamp: Long) -> Unit,
     private val onRequestSync: () -> Unit,
-    private val resolveContactName: (String) -> String?
+    private val resolveContactName: (String) -> String?,
+    private val getUnreadCount: (String) -> Int = { 0 },
+    private val onThreadOpened: (String) -> Unit = {}
 ) {
 
     data class SmsModel(
@@ -386,6 +388,12 @@ class SmsUiManager(
         }
     }
 
+    fun refreshThreads() {
+        if (activeChatAddress == null && ::threadsListContainer.isInitialized) {
+            renderThreadsList()
+        }
+    }
+
     fun handleBackPress(): Boolean {
         if (activeChatAddress != null) {
             closeActiveChat()
@@ -424,10 +432,11 @@ class SmsUiManager(
         for (latest in grouped) {
             val resolved = resolveContactName(latest.address)
             val displayName = resolved ?: "\u2066\u200E${latest.address.trim()}\u2069"
+            val unreadCount = getUnreadCount(latest.address)
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = roundedBg(colCard, 16)
+                background = roundedBg(if (unreadCount > 0) Color.parseColor("#1D3557") else colCard, 16)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -473,6 +482,21 @@ class SmsUiManager(
                 setTextColor(colMuted)
             }
             topLine.addView(nameTv)
+            if (unreadCount > 0) {
+                val badgeTv = TextView(context).apply {
+                    text = "● $unreadCount جدید"
+                    textSize = 10.5f
+                    setTextColor(Color.BLACK)
+                    setTypeface(null, Typeface.BOLD)
+                    background = roundedBg(colGreen, 12)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                }
+                topLine.addView(badgeTv)
+            }
             topLine.addView(timeTv)
 
             val previewLine = LinearLayout(context).apply {
@@ -506,6 +530,7 @@ class SmsUiManager(
 
     private fun openChat(address: String) {
         activeChatAddress = address
+        onThreadOpened(address)
         val name = resolveContactName(address)
         val ltrAddr = "\u2066\u200E${address.trim()}\u2069"
         chatHeaderTitle.text = name ?: ltrAddr
