@@ -137,6 +137,41 @@ class CallLogProManager(
         dialRow.addView(callBtn)
         root.addView(dialRow)
 
+        // Quick USSD Bar for 1-tap USSD execution
+        val ussdScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(dp(14), 0, dp(14), dp(8))
+        }
+        val ussdRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val quickUssds = listOf(
+            Pair("بسته همراه اول", "*100#"),
+            Pair("مانده همراه اول", "*140*11#"),
+            Pair("بسته ایرانسل", "*555*5#"),
+            Pair("مانده ایرانسل", "*141*1#"),
+            Pair("رایتل", "*140#")
+        )
+        for ((label, code) in quickUssds) {
+            val chip = TextView(context).apply {
+                text = "$label ($code)"
+                textSize = 11.5f
+                setTextColor(colCyan)
+                setTypeface(null, Typeface.BOLD)
+                background = roundedBg(colCard, 12)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    dialInput.setText(code)
+                    onDial(code)
+                }
+            }
+            ussdRow.addView(chip)
+        }
+        ussdScroll.addView(ussdRow)
+        root.addView(ussdScroll)
+
         // T9 Smart Suggestions Container
         t9ResultsContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

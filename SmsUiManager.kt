@@ -569,6 +569,10 @@ class SmsUiManager(
 
         val maxBubbleWidth = (context.resources.displayMetrics.widthPixels * 0.76f).toInt()
         val bodyTv = TextView(context).apply {
+            autoLinkMask = android.text.util.Linkify.WEB_URLS or android.text.util.Linkify.PHONE_NUMBERS
+            linksClickable = true
+            setLinkTextColor(if (msg.outgoing) Color.parseColor("#E0F2FE") else colAccent)
+            movementMethod = android.text.method.LinkMovementMethod.getInstance()
             text = msg.body
             textSize = 14.5f
             setTextColor(Color.WHITE)

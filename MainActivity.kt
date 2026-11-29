@@ -1065,8 +1065,11 @@ class MainActivity : AppCompatActivity() {
                 val otp = OtpCopyReceiver.extractOtp(body)
                 runOnUiThread {
                     if (::smsUiManager.isInitialized) smsUiManager.onNewIncomingSms(sender, body, ts)
-                    if (!otp.isNullOrBlank() && ::dashboardPro.isInitialized) {
-                        dashboardPro.updateLatestOtp(otp, contactsManager.resolveName(sender))
+                    if (!otp.isNullOrBlank()) {
+                        OtpCopyReceiver.copyToClipboard(this, otp, showToast = true)
+                        if (::dashboardPro.isInitialized) {
+                            dashboardPro.updateLatestOtp(otp, contactsManager.resolveName(sender))
+                        }
                     }
                     updateSmsNavBadge()
                 }
@@ -1264,13 +1267,29 @@ class MainActivity : AppCompatActivity() {
         appendLog("اتصال بلوتوث به $name")
     }
 
-    private fun makeRemoteCall(number: String) {
+    private fun normalizeDialString(raw: String): String {
+        val sb = StringBuilder()
+        for (ch in raw.trim()) {
+            when (ch) {
+                in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+                in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+                '\u200E', '\u200F', '\u2066', '\u2069', ' ' -> {}
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun makeRemoteCall(rawNumber: String) {
         if (!isConnected) {
             Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
             return
         }
+        val number = normalizeDialString(rawNumber)
+        if (number.isBlank()) return
         sendEncryptedToHost(JSONObject().put("type", "CMD_DIAL").put("number", number).put("simSlot", selectedSimSlot).toString())
-        if (!(number.startsWith("*") && number.endsWith("#"))) {
+        val isUssd = number.endsWith("#") && (number.startsWith("*") || number.startsWith("#"))
+        if (!isUssd) {
             showInCallScreen(number, isIncoming = false)
             if (!bluetoothHeadsetMode) {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_START_AUDIO").toString())
@@ -1278,6 +1297,7 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             Toast.makeText(this, "در حال اجرای کد دستوری $number ...", Toast.LENGTH_SHORT).show()
+            appendLog("ارسال کد USSD: $number")
         }
     }
 
