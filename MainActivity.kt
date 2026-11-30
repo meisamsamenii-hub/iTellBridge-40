@@ -66,6 +66,7 @@ class MainActivity : AppCompatActivity() {
     private var bluetoothHeadsetMode = true
     private var connectedHostIp = ""
     private var callAudioRouter: CallAudioRouter? = null
+    private var callAudioFocusReq: android.media.AudioFocusRequest? = null
 
     private val allSms = java.util.concurrent.CopyOnWriteArrayList<SmsItem>()
     private val callLogs = java.util.concurrent.CopyOnWriteArrayList<CallLogItem>()
@@ -359,7 +360,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۶.۰ • حالت گوشی اول (سیم‌کارت)" else "نسخه ۶.۰ • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۶.۷ • حالت گوشی اول (سیم‌کارت)" else "نسخه ۶.۷ • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -888,7 +889,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v6.0 آماده...\n"
+            text = "Samen Pro v6.7 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -998,7 +999,44 @@ class MainActivity : AppCompatActivity() {
         return overlay
     }
 
+    private fun acquireCallAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener {}
+                    .build()
+                callAudioFocusReq = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, android.media.AudioManager.STREAM_VOICE_CALL, android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseCallAudioFocusDelayed() {
+        uiHandler.postDelayed({
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    callAudioFocusReq?.let { am.abandonAudioFocusRequest(it) }
+                    callAudioFocusReq = null
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.abandonAudioFocus(null)
+                }
+            } catch (_: Exception) {}
+        }, 1800L)
+    }
+
     private fun showInCallScreen(number: String, isIncoming: Boolean) {
+        acquireCallAudioFocus()
         val resolved = contactsManager.resolveName(number)
         inCallName.text = if (resolved == number) "\u2066\u200E$number\u2069" else resolved
         inCallNumber.text = "\u2066\u200E$number\u2069"
@@ -1021,6 +1059,7 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(callTimerRunnable)
         stopLocalAudioBridge()
         inCallOverlay.visibility = View.GONE
+        releaseCallAudioFocusDelayed()
     }
 
     // ==================== لایسنس ====================
