@@ -326,7 +326,7 @@ object QuickPairQrManager {
                                 val surf = Surface(surface)
                                 val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(surf) }
                                 @Suppress("DEPRECATION")
-                                cam.createCaptureSession(listOf(surf), object : CameraCaptureSession.StateCaptureCallback() {
+                                cam.createCaptureSession(listOf(surf), object : CameraCaptureSession.StateCallback() {
                                     override fun onConfigured(session: CameraCaptureSession) {
                                         try { session.setRepeatingRequest(req.build(), null, null) } catch (_: Exception) {}
                                     }
