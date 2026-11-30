@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.*
+import android.os.Build
 import android.util.Base64
 import android.view.*
 import android.widget.*

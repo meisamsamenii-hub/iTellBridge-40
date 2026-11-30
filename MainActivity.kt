@@ -1378,13 +1378,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(8))
         })
         box.addView(TextView(this).apply {
-            text = "سامانه هوشمند پل ارتباطی دو گوشی موبایل (تماس، پیامک، کدهای USSD و انتقال امن شبکه و بلوتوث با رمزنگاری AES-256).
-
-" +
-                    "• طراحی و توسعه: تیم مهندسی ثامن‌نت (میثم سامنی)
-" +
-                    "• شناسه اختصاصی این دستگاه: $myId
-" +
+            text = "سامانه هوشمند پل ارتباطی دو گوشی موبایل (تماس، پیامک، کدهای USSD و انتقال امن شبکه و بلوتوث با رمزنگاری AES-256).\n\n" +
+                    "• طراحی و توسعه: تیم مهندسی ثامن‌نت (میثم سامنی)\n" +
+                    "• شناسه اختصاصی این دستگاه: $myId\n" +
                     "• پشتیبانی و فروش لایسنس: @malayernet"
             textSize = 13.5f
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -1440,22 +1436,16 @@ class MainActivity : AppCompatActivity() {
     private fun exportSmsAndContactsBackup() {
         try {
             val sb = StringBuilder()
-            sb.append("=== Samen Pro Backup ===
-")
-            sb.append("Contacts (${contactsManager.getContacts().size}):
-")
+            sb.append("=== Samen Pro Backup ===\n")
+            sb.append("Contacts (${contactsManager.getContacts().size}):\n")
             for (c in contactsManager.getContacts()) {
-                sb.append("${c.name} : ${c.phone}
-")
+                sb.append("${c.name} : ${c.phone}\n")
             }
-            sb.append("
-Messages (${allSms.size}):
-")
+            sb.append("\nMessages (${allSms.size}):\n")
             val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
             for (m in allSms) {
                 val dir = if (m.isOutgoing) "ارسالی" else "دریافتی"
-                sb.append("[${fmt.format(Date(m.timestamp))}] ($dir) ${m.address}: ${m.body}
-")
+                sb.append("[${fmt.format(Date(m.timestamp))}] ($dir) ${m.address}: ${m.body}\n")
             }
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"

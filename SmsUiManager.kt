@@ -360,10 +360,10 @@ class SmsUiManager(
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { marginEnd = dp(6) }
                     setOnClickListener {
-                        if (::messageInput.isInitialized) {
-                            val cur = messageInput.text.toString()
-                            messageInput.setText(if (cur.isBlank()) tpl else "$cur $tpl")
-                            messageInput.setSelection(messageInput.text.length)
+                        if (::chatInputEdit.isInitialized) {
+                            val cur = chatInputEdit.text.toString()
+                            chatInputEdit.setText(if (cur.isBlank()) tpl else "$cur $tpl")
+                            chatInputEdit.setSelection(chatInputEdit.text.length)
                         }
                     }
                 }
