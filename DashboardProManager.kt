@@ -186,27 +186,7 @@ class DashboardProManager(
             actionsRow.addView(quickTile("🔄", "همگام‌سازی", colEmerald, onSyncAll))
             root.addView(actionsRow)
 
-            // 3. Quick Glance Card (Latest OTP / Activity)
-            val glance = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundedBg(colCard, 18)
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-            }
-            val glanceTitle = TextView(context).apply {
-                text = "⚡ آخرین رمز پویا و فعالیت"
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                setTypeface(null, Typeface.BOLD)
-            }
-            latestOtpTv = TextView(context).apply {
-                text = "هنوز کد تایید جدیدی دریافت نشده است."
-                textSize = 13f
-                setTextColor(colMuted)
-                setPadding(0, dp(6), 0, 0)
-            }
-            glance.addView(glanceTitle)
-            glance.addView(latestOtpTv)
-            root.addView(glance)
+            // بخش نمایش رمز پویا روی داشبورد به درخواست کاربر برای امنیت بیشتر حذف شد
         }
 
         scroll.addView(root)

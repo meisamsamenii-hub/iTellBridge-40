@@ -658,7 +658,12 @@ class MainActivity : AppCompatActivity() {
                 if (resolved == phone) null else resolved
             },
             getUnreadCount = { addr -> getUnreadCount(addr) },
-            onThreadOpened = { addr -> clearUnreadCount(addr) }
+            onThreadOpened = { addr -> clearUnreadCount(addr) },
+            searchContacts = { q ->
+                contactsManager.getContacts()
+                    .filter { q.isBlank() || it.name.contains(q, true) || it.phone.contains(q, true) }
+                    .map { Pair(it.name, it.phone) }
+            }
         )
         return smsUiManager.buildRootView()
     }
@@ -779,6 +784,10 @@ class MainActivity : AppCompatActivity() {
                     setTextColor(colSubText)
                 })
                 row.addView(info)
+                row.addView(smallChip("پیامک", colAccent) {
+                    switchTab(2)
+                    if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
+                })
                 row.addView(smallChip("تماس", colGreen) { makeRemoteCall(c.phone) })
                 card.addView(row)
                 contactsListContainer.addView(card)

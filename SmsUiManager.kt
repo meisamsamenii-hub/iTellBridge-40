@@ -34,7 +34,8 @@ class SmsUiManager(
     private val onRequestSync: () -> Unit,
     private val resolveContactName: (String) -> String?,
     private val getUnreadCount: (String) -> Int = { 0 },
-    private val onThreadOpened: (String) -> Unit = {}
+    private val onThreadOpened: (String) -> Unit = {},
+    private val searchContacts: (String) -> List<Pair<String, String>> = { emptyList() }
 ) {
 
     data class SmsModel(
@@ -528,6 +529,12 @@ class SmsUiManager(
         }
     }
 
+    fun openChatWith(address: String) {
+        if (::threadsPage.isInitialized && ::chatPage.isInitialized) {
+            openChat(address)
+        }
+    }
+
     private fun openChat(address: String) {
         activeChatAddress = address
         onThreadOpened(address)
@@ -710,16 +717,95 @@ class SmsUiManager(
 
     // ==================== 6. DIALOGS & HELPERS ====================
     private fun showNewMessageDialog() {
-        val input = EditText(context).apply {
-            hint = "شماره موبایل گیرنده (مثلاً 0912...)"
-            inputType = android.text.InputType.TYPE_CLASS_PHONE
+        var dialogRef: android.app.AlertDialog? = null
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(18), dp(12), dp(18), dp(6))
         }
-        android.app.AlertDialog.Builder(context)
-            .setTitle("شروع گفت‌وگوی جدید")
-            .setView(input)
+
+        val input = EditText(context).apply {
+            hint = "نام مخاطب یا شماره موبایل را بنویسید..."
+            setSingleLine(true)
+        }
+        container.addView(input)
+
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(220)
+            ).apply { topMargin = dp(8) }
+        }
+        val listBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(listBox)
+        container.addView(scroll)
+
+        fun renderMatches(q: String) {
+            listBox.removeAllViews()
+            val matches = searchContacts(q.trim()).take(25)
+            if (matches.isEmpty()) {
+                val emptyTv = TextView(context).apply {
+                    text = if (q.isBlank()) "مخاطبی ذخیره نشده است — شماره را بالا وارد کنید" else "مخاطبی با این نام یافت نشد"
+                    textSize = 12.5f
+                    setTextColor(Color.GRAY)
+                    setPadding(dp(6), dp(12), dp(6), dp(12))
+                }
+                listBox.addView(emptyTv)
+                return
+            }
+            for ((name, phone) in matches) {
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(10), dp(8), dp(10))
+                    setOnClickListener {
+                        dialogRef?.dismiss()
+                        openChat(phone)
+                    }
+                }
+                val nameTv = TextView(context).apply {
+                    text = name
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val phoneTv = TextView(context).apply {
+                    text = "\u2066\u200E${phone.trim()}\u2069"
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#0284C7"))
+                }
+                row.addView(nameTv)
+                row.addView(phoneTv)
+                listBox.addView(row)
+            }
+        }
+
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderMatches(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        renderMatches("")
+
+        dialogRef = android.app.AlertDialog.Builder(context)
+            .setTitle("پیام جدید (انتخاب مخاطب یا شماره)")
+            .setView(container)
             .setPositiveButton("باز کردن چت") { _, _ ->
-                val num = input.text.toString().trim()
-                if (num.isNotEmpty()) openChat(num)
+                val raw = input.text.toString().trim()
+                if (raw.isNotEmpty()) {
+                    val firstMatch = searchContacts(raw).firstOrNull()
+                    if (firstMatch != null && !raw.any { it.isDigit() }) {
+                        openChat(firstMatch.second)
+                    } else {
+                        openChat(raw)
+                    }
+                }
             }
             .setNegativeButton("انصراف", null)
             .show()
