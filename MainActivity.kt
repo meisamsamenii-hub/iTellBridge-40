@@ -609,6 +609,26 @@ class MainActivity : AppCompatActivity() {
                 val arr = org.json.JSONArray().put(JSONObject().put("number", number).put("date", date))
                 sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_CALLLOG").put("items", arr).toString())
             },
+            onBulkDeleteCallLogs = { items, deleteAll ->
+                val prefs = getSharedPreferences("itell_deleted_v4", Context.MODE_PRIVATE)
+                val set = (prefs.getStringSet("deleted_call_keys", emptySet()) ?: emptySet()).toMutableSet()
+                if (deleteAll) {
+                    callLogs.forEach { set.add("${it.number}|${it.date}") }
+                    items.forEach { set.add("${it.number}|${it.date}") }
+                    callLogs.clear()
+                    prefs.edit().putStringSet("deleted_call_keys", set).apply()
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_CALLLOG").put("all", true).toString())
+                } else {
+                    val arr = org.json.JSONArray()
+                    for (it in items) {
+                        set.add("${it.number}|${it.date}")
+                        callLogs.removeAll { c -> c.number == it.number && c.date == it.date }
+                        arr.put(JSONObject().put("number", it.number).put("date", it.date))
+                    }
+                    prefs.edit().putStringSet("deleted_call_keys", set).apply()
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_CALLLOG").put("items", arr).toString())
+                }
+            },
             onRequestSync = {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
             },
@@ -646,9 +666,53 @@ class MainActivity : AppCompatActivity() {
                 val set = (prefs.getStringSet("deleted_sms_keys", emptySet()) ?: emptySet()).toMutableSet()
                 set.add("$norm|$ts")
                 prefs.edit().putStringSet("deleted_sms_keys", set).apply()
-                allSms.removeAll { it.timestamp == ts && it.address == addr }
+                allSms.removeAll { it.timestamp == ts && contactsManager.normalizePhone(it.address).ifBlank { it.address } == norm }
                 val arr = org.json.JSONArray().put(addr)
                 sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_SMS").put("addresses", arr).toString())
+            },
+            onDeleteThread = { addr, msgs ->
+                val norm = contactsManager.normalizePhone(addr).ifBlank { addr }
+                val prefs = getSharedPreferences("itell_deleted_v4", Context.MODE_PRIVATE)
+                val set = (prefs.getStringSet("deleted_sms_keys", emptySet()) ?: emptySet()).toMutableSet()
+                msgs.forEach { set.add("$norm|${it.timestamp}") }
+                allSms.filter { contactsManager.normalizePhone(it.address).ifBlank { it.address } == norm }
+                    .forEach { set.add("$norm|${it.timestamp}") }
+                prefs.edit().putStringSet("deleted_sms_keys", set).apply()
+                allSms.removeAll { contactsManager.normalizePhone(it.address).ifBlank { it.address } == norm }
+                clearUnreadCount(addr)
+                val arr = org.json.JSONArray().put(addr)
+                sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_SMS").put("addresses", arr).toString())
+            },
+            onBulkDeleteThreads = { threadMap, deleteAll ->
+                val prefs = getSharedPreferences("itell_deleted_v4", Context.MODE_PRIVATE)
+                val set = (prefs.getStringSet("deleted_sms_keys", emptySet()) ?: emptySet()).toMutableSet()
+                if (deleteAll) {
+                    allSms.forEach {
+                        val n = contactsManager.normalizePhone(it.address).ifBlank { it.address }
+                        set.add("$n|${it.timestamp}")
+                    }
+                    threadMap.forEach { (addr, msgs) ->
+                        val n = contactsManager.normalizePhone(addr).ifBlank { addr }
+                        msgs.forEach { set.add("$n|${it.timestamp}") }
+                    }
+                    prefs.edit().putStringSet("deleted_sms_keys", set).apply()
+                    allSms.clear()
+                    getSharedPreferences("itell_unread_v4", Context.MODE_PRIVATE).edit().clear().apply()
+                    updateSmsNavBadge()
+                    ClientBridgeService.updateAppIconBadge(this)
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_SMS").put("all", true).toString())
+                } else {
+                    val addrArr = org.json.JSONArray()
+                    for ((addr, msgs) in threadMap) {
+                        val n = contactsManager.normalizePhone(addr).ifBlank { addr }
+                        msgs.forEach { set.add("$n|${it.timestamp}") }
+                        allSms.removeAll { contactsManager.normalizePhone(it.address).ifBlank { it.address } == n }
+                        clearUnreadCount(addr)
+                        addrArr.put(addr)
+                    }
+                    prefs.edit().putStringSet("deleted_sms_keys", set).apply()
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_SMS").put("addresses", addrArr).toString())
+                }
             },
             onRequestSync = {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())

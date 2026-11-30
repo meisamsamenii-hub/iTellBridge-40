@@ -26,6 +26,7 @@ class CallLogProManager(
     private val onDial: (number: String) -> Unit,
     private val onEndCall: () -> Unit,
     private val onDeleteCallLog: (number: String, date: Long) -> Unit,
+    private val onBulkDeleteCallLogs: (items: List<CallItem>, deleteAll: Boolean) -> Unit = { _, _ -> },
     private val onRequestSync: () -> Unit,
     private val resolveContactName: (String) -> String?,
     private val searchContacts: (String) -> List<Pair<String, String>>
@@ -79,13 +80,27 @@ class CallLogProManager(
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val bulkDelBtn = TextView(context).apply {
+            text = "🗑 حذف"
+            textSize = 12f
+            setTextColor(colRose)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(Color.parseColor("#F43F5E22"), 12)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener { showBulkDeleteCallsDialog() }
+        }
         val syncBtn = TextView(context).apply {
             text = "🔄"
             textSize = 18f
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             setOnClickListener { onRequestSync() }
         }
         topBar.addView(title)
+        topBar.addView(bulkDelBtn)
         topBar.addView(syncBtn)
         root.addView(topBar)
 
@@ -375,18 +390,31 @@ class CallLogProManager(
             infoCol.addView(primaryTv)
             infoCol.addView(secondaryTv)
 
-            // Quick Call Button (Right side)
+            // Quick Call & Delete Buttons (Right side)
             val quickCall = TextView(context).apply {
                 text = "📞"
-                textSize = 18f
-                background = roundedBg(Color.parseColor("#10B98126"), 18)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                textSize = 17f
+                background = roundedBg(Color.parseColor("#10B98126"), 16)
+                setPadding(dp(9), dp(7), dp(9), dp(7))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
                 setOnClickListener { onDial(item.number) }
+            }
+
+            val delBtn = TextView(context).apply {
+                text = "🗑"
+                textSize = 16f
+                background = roundedBg(Color.parseColor("#F43F5E22"), 16)
+                setPadding(dp(9), dp(7), dp(9), dp(7))
+                setOnClickListener { confirmDelete(item) }
             }
 
             row.addView(iconTv)
             row.addView(infoCol)
             row.addView(quickCall)
+            row.addView(delBtn)
             callListContainer.addView(row)
         }
     }
@@ -394,11 +422,50 @@ class CallLogProManager(
     private fun confirmDelete(item: CallItem) {
         android.app.AlertDialog.Builder(context)
             .setTitle("حذف سابقه تماس")
-            .setMessage("آیا این تماس (${formatLtrPhone(item.number)}) از گوشی اول هم حذف شود؟")
+            .setMessage("آیا این تماس (${formatLtrPhone(item.number)}) حذف شود؟")
             .setPositiveButton("حذف") { _, _ ->
                 onDeleteCallLog(item.number, item.date)
                 allCalls.removeAll { it.number == item.number && it.date == item.date }
                 renderCallList()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    private fun showBulkDeleteCallsDialog() {
+        if (allCalls.isEmpty()) {
+            Toast.makeText(context, "سابقه تماسی برای حذف وجود ندارد", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = allCalls.map { item ->
+            val savedName = item.name.ifBlank { resolveContactName(item.number) ?: "" }
+            val title = if (savedName.isNotBlank()) "$savedName (${formatLtrPhone(item.number)})" else formatLtrPhone(item.number)
+            "$title • ${formatTime(item.date)}"
+        }.toTypedArray()
+        val checked = BooleanArray(labels.size)
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف دسته‌ای تماس‌ها")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("حذف انتخاب‌شده‌ها") { _, _ ->
+                val selected = mutableListOf<CallItem>()
+                for (i in checked.indices) {
+                    if (checked[i]) selected.add(allCalls[i])
+                }
+                if (selected.isNotEmpty()) {
+                    onBulkDeleteCallLogs(selected, false)
+                    allCalls.removeAll(selected.toSet())
+                    renderCallList()
+                    Toast.makeText(context, "${selected.size} تماس حذف شد", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("حذف همه") { _, _ ->
+                val copy = allCalls.toList()
+                onBulkDeleteCallLogs(copy, true)
+                allCalls.clear()
+                renderCallList()
+                Toast.makeText(context, "تمام سابقه تماس‌ها حذف شد", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("انصراف", null)
             .show()

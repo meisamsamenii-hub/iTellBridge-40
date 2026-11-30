@@ -31,6 +31,8 @@ class SmsUiManager(
     private val onSendSms: (to: String, body: String, simSlot: Int) -> Unit,
     private val onDial: (number: String) -> Unit,
     private val onDeleteSms: (address: String, timestamp: Long) -> Unit,
+    private val onDeleteThread: (address: String, messages: List<SmsModel>) -> Unit = { _, _ -> },
+    private val onBulkDeleteThreads: (threads: Map<String, List<SmsModel>>, deleteAll: Boolean) -> Unit = { _, _ -> },
     private val onRequestSync: () -> Unit,
     private val resolveContactName: (String) -> String?,
     private val getUnreadCount: (String) -> Int = { 0 },
@@ -121,10 +123,17 @@ class SmsUiManager(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        val bulkDelBtn = TextView(context).apply {
+            text = "🗑"
+            textSize = 17f
+            setTextColor(colRed)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener { showBulkDeleteThreadsDialog() }
+        }
         val syncBtn = TextView(context).apply {
             text = "🔄"
-            textSize = 18f
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            textSize = 17f
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             setOnClickListener { onRequestSync() }
         }
 
@@ -139,6 +148,7 @@ class SmsUiManager(
         }
 
         topBar.addView(title)
+        topBar.addView(bulkDelBtn)
         topBar.addView(syncBtn)
         topBar.addView(newMsgBtn)
         page.addView(topBar)
@@ -230,16 +240,32 @@ class SmsUiManager(
         titleCol.addView(chatHeaderTitle)
         titleCol.addView(chatHeaderSub)
 
+        val delChatBtn = TextView(context).apply {
+            text = "🗑"
+            textSize = 18f
+            background = roundedBg(Color.parseColor("#F43F5E26"), 18)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                val target = activeChatAddress ?: return@setOnClickListener
+                confirmDeleteThread(target)
+            }
+        }
+
         val callBtn = TextView(context).apply {
             text = "📞"
-            textSize = 20f
-            background = roundedBg(Color.parseColor("#10B98133"), 20)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            textSize = 19f
+            background = roundedBg(Color.parseColor("#10B98133"), 18)
+            setPadding(dp(11), dp(8), dp(11), dp(8))
             setOnClickListener { activeChatAddress?.let { onDial(it) } }
         }
 
         header.addView(backBtn)
         header.addView(titleCol)
+        header.addView(delChatBtn)
         header.addView(callBtn)
         page.addView(header)
 
@@ -523,8 +549,17 @@ class SmsUiManager(
             midCol.addView(topLine)
             midCol.addView(previewLine)
 
+            val delThreadBtn = TextView(context).apply {
+                text = "🗑"
+                textSize = 15f
+                background = roundedBg(Color.parseColor("#F43F5E20"), 14)
+                setPadding(dp(9), dp(7), dp(9), dp(7))
+                setOnClickListener { confirmDeleteThread(latest.address) }
+            }
+
             row.addView(avatar)
             row.addView(midCol)
+            row.addView(delThreadBtn)
             threadsListContainer.addView(row)
         }
     }
@@ -806,6 +841,71 @@ class SmsUiManager(
                         openChat(raw)
                     }
                 }
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    private fun confirmDeleteThread(address: String) {
+        val norm = normalizePhone(address)
+        val matching = allMessages.filter { normalizePhone(it.address) == norm }
+        val display = resolveContactName(address) ?: "\u2066\u200E${address.trim()}\u2069"
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف گفت‌وگوی پیامکی")
+            .setMessage("تمام پیامک‌های $display (${matching.size} پیام) حذف شوند؟")
+            .setPositiveButton("حذف") { _, _ ->
+                onDeleteThread(address, matching)
+                allMessages.removeAll(matching.toSet())
+                if (activeChatAddress != null && normalizePhone(activeChatAddress!!) == norm) {
+                    closeActiveChat()
+                } else {
+                    renderThreadsList()
+                }
+                Toast.makeText(context, "گفت‌وگو حذف شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    private fun showBulkDeleteThreadsDialog() {
+        val grouped = allMessages.groupBy { normalizePhone(it.address) }
+        if (grouped.isEmpty()) {
+            Toast.makeText(context, "پیامکی برای حذف وجود ندارد", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val entries = grouped.entries.toList()
+        val labels = entries.map { (_, msgs) ->
+            val firstAddr = msgs.first().address
+            val name = resolveContactName(firstAddr) ?: "\u2066\u200E${firstAddr.trim()}\u2069"
+            "$name (${msgs.size} پیام)"
+        }.toTypedArray()
+        val checked = BooleanArray(labels.size)
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف دسته‌ای پیامک‌ها")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("حذف انتخاب‌شده‌ها") { _, _ ->
+                val selectedMap = LinkedHashMap<String, List<SmsModel>>()
+                for (i in checked.indices) {
+                    if (checked[i]) {
+                        val msgs = entries[i].value
+                        selectedMap[msgs.first().address] = msgs
+                        allMessages.removeAll(msgs.toSet())
+                    }
+                }
+                if (selectedMap.isNotEmpty()) {
+                    onBulkDeleteThreads(selectedMap, false)
+                    renderThreadsList()
+                    Toast.makeText(context, "${selectedMap.size} گفت‌وگو حذف شد", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNeutralButton("حذف همه") { _, _ ->
+                val allMap = entries.associate { it.value.first().address to it.value }
+                onBulkDeleteThreads(allMap, true)
+                allMessages.clear()
+                renderThreadsList()
+                Toast.makeText(context, "تمام پیامک‌ها حذف شدند", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("انصراف", null)
             .show()
