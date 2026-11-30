@@ -12,7 +12,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * Samen Pro v6.0 - First-Launch Role Selection Wizard (Host vs Client)
+ * Samen Pro v8.2 - First-Launch Role Selection Wizard (Host vs Client)
  * Separates Phone 1 (SIM Host) from Phone 2 (Main/Unregistered Client) so beginners are never confused.
  */
 class RoleOnboardingManager(private val context: Context) {
@@ -55,7 +55,7 @@ class RoleOnboardingManager(private val context: Context) {
         }
 
         val badge = TextView(context).apply {
-            text = "🛡️ Samen Pro v6.0"
+            text = "🛡️ Samen Pro v8.2"
             textSize = 13f
             setTextColor(colCyan)
             setTypeface(null, Typeface.BOLD)

@@ -1,5 +1,5 @@
 package com.bridge.itell
-import android.content.BroadcastReceiver
+
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.*
@@ -322,7 +322,7 @@ class HostBridgeService : Service() {
         )
 
         startStatusMonitorLoop()
-        onHostLog?.invoke("میزبان v5.1 روی ${getLocalIpAddress()}:8888 و پروکسی 8080 فعال شد.")
+        onHostLog?.invoke("میزبان v8.2 روی ${getLocalIpAddress()}:8888 و پروکسی 8080 فعال شد.")
         return START_STICKY
     }
 
@@ -422,10 +422,10 @@ class HostBridgeService : Service() {
                 "CMD_SYNC_CALLLOG" -> syncCallLog()
                 "CMD_SYNC_CONTACTS" -> syncHostContacts()
                 "CMD_DIAL" -> {
-                    val number = json.getString("number")
+                    val number = normalizeUssdOrNumber(json.getString("number"))
                     val simSlot = json.optInt("simSlot", -1)
-                    if (number.startsWith("*") && number.endsWith("#")) {
-                        runUssdCode(number)
+                    if (number.endsWith("#") && (number.startsWith("*") || number.startsWith("#"))) {
+                        runUssdCode(number, simSlot)
                     } else {
                         placeCallCompat(number, simSlot)
                     }
@@ -459,11 +459,28 @@ class HostBridgeService : Service() {
         }
     }
 
+    private fun normalizeUssdOrNumber(raw: String): String {
+        val sb = StringBuilder()
+        for (ch in raw.trim()) {
+            when (ch) {
+                in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+                in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+                '\u200E', '\u200F', '\u2066', '\u2069', ' ' -> {}
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
     @SuppressLint("MissingPermission")
-    private fun runUssdCode(ussd: String) {
+    private fun runUssdCode(rawUssd: String, simSlot: Int = -1) {
+        val ussd = normalizeUssdOrNumber(rawUssd)
+        if (ussd.isBlank()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+                val baseTm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+                val subId = getSubIdForSlot(simSlot)
+                val tm = if (subId >= 0) baseTm.createForSubscriptionId(subId) else baseTm
                 tm.sendUssdRequest(
                     ussd,
                     object : TelephonyManager.UssdResponseCallback() {
@@ -474,8 +491,8 @@ class HostBridgeService : Service() {
                         ) {
                             val res = JSONObject().apply {
                                 put("type", "USSD_RESULT")
-                                put("code", request ?: ussd)
-                                put("response", response?.toString() ?: "")
+                                put("code", ussd)
+                                put("response", response?.toString() ?: "پاسخی دریافت نشد")
                             }
                             sendEncryptedToClients(res.toString())
                         }
@@ -487,31 +504,44 @@ class HostBridgeService : Service() {
                         ) {
                             val res = JSONObject().apply {
                                 put("type", "USSD_RESULT")
-                                put("code", request ?: ussd)
-                                put("response", "خطا در اجرای کد دستوری (کد $failureCode)")
+                                put("code", ussd)
+                                put("response", "اجرای کد USSD ناموفق بود (کد خطا: $failureCode)")
                             }
                             sendEncryptedToClients(res.toString())
                         }
                     },
-                    android.os.Handler(android.os.Looper.getMainLooper())
+                    Handler(Looper.getMainLooper())
                 )
-            } catch (e: Exception) {
-                sendFeedback("خطا در USSD: ${e.message}")
-            }
-        } else {
-            try {
-                val encoded = ussd.trim().replace("#", android.net.Uri.encode("#"))
-                val intent = Intent(Intent.ACTION_CALL, android.net.Uri.parse("tel:$encoded")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
-                onHostLog?.invoke("اجرای کد USSD: $ussd")
-            } catch (e: Exception) {
-                sendFeedback("خطا در اجرای USSD: ${e.message}")
+                return
+            } catch (_: Exception) {
             }
         }
+        try {
+            // بستن پنجره USSD قبلی در صورت باز ماندن روی صفحه گوشی اول
+            try { UssdAccessibilityService.cancelUssd() } catch (_: Exception) {}
+            // حفظ کاراکتر * و کدگذاری فقط # به %23 (استاندارد اندروید ۵ برای اجرای صحیح USSD)
+            val encoded = ussd.replace("#", Uri.encode("#"))
+            val uri = Uri.parse("tel:$encoded")
+            val callIntent = Intent(Intent.ACTION_CALL, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (simSlot >= 0) {
+                    putExtra("com.android.phone.extra.slot", simSlot)
+                    putExtra("simSlot", simSlot)
+                    putExtra("slot_id", simSlot)
+                }
+            }
+            Handler(Looper.getMainLooper()).postDelayed({
+                try {
+                    startActivity(callIntent)
+                    onHostLog?.invoke("اجرای کد USSD: $ussd")
+                } catch (e: Exception) {
+                    sendFeedback("خطا در اجرای USSD: ${e.message}")
+                }
+            }, 250L)
+        } catch (e: Exception) {
+            sendFeedback("خطا در اجرای USSD: ${e.message}")
+        }
     }
-
 
     private fun sendSmsCompat(phone: String, message: String, simSlot: Int = -1) {
         try {
@@ -576,18 +606,27 @@ class HostBridgeService : Service() {
             val arr = JSONArray()
             val cursor = contentResolver.query(
                 Uri.parse("content://sms"),
-                arrayOf("address", "body", "date", "type"),
+                arrayOf("address", "body", "date", "type", "status"),
                 null, null, "date DESC"
             )
             cursor?.use {
                 var count = 0
-                while (it.moveToNext() && count < 60) {
+                while (it.moveToNext() && count < 80) {
                     val smsType = it.getInt(3)
+                    val rawStatus = try { it.getInt(4) } catch (_: Exception) { -1 }
+                    val isOut = (smsType == 2)
+                    val stStr = when {
+                        !isOut -> ""
+                        rawStatus == 0 -> "DELIVERED"
+                        rawStatus >= 64 -> "FAILED"
+                        else -> "SENT"
+                    }
                     val item = JSONObject().apply {
                         put("sender", it.getString(0) ?: "ناشناس")
                         put("body", it.getString(1) ?: "")
                         put("timestamp", it.getLong(2))
-                        put("outgoing", smsType == 2)
+                        put("outgoing", isOut)
+                        put("status", stStr)
                     }
                     arr.put(item)
                     count++
@@ -776,15 +815,18 @@ class HostBridgeService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun endCallCompat() {
+        val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        if (tm.callState == TelephonyManager.CALL_STATE_IDLE) {
+            onHostLog?.invoke("تماس از قبل پایان یافته است.")
+            return
+        }
         var ended = false
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
-                    sendFeedback("مجوز قطع تماس (Phone) روی گوشی اول فعال نیست!")
-                } else {
-                    val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+                    val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
                     @Suppress("DEPRECATION")
-                    ended = tm.endCall()
+                    ended = telecom.endCall()
                 }
             }
         } catch (_: Exception) {
@@ -792,7 +834,6 @@ class HostBridgeService : Service() {
 
         if (!ended) {
             try {
-                val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
                 val m = Class.forName(tm.javaClass.name).getDeclaredMethod("getITelephony")
                 m.isAccessible = true
                 val telephonyInterface = m.invoke(tm)
@@ -803,11 +844,11 @@ class HostBridgeService : Service() {
             }
         }
 
-        if (!ended) {
+        if (!ended && tm.callState != TelephonyManager.CALL_STATE_IDLE) {
             if (CallNotificationHelper.endCall(this)) {
                 ended = true
             } else {
-                sendFeedback("برای قطع تماس در اندروید ۵، در داشبورد گوشی اول دکمه «فعال‌سازی پاسخ و قطع تماس» را تایید کنید.")
+                sendFeedback("برای قطع تماس در اندروید ۵، در تنظیمات گوشی اول مجوز پاسخ و قطع تماس را روشن کنید.")
             }
         }
 
@@ -857,20 +898,76 @@ class HostBridgeService : Service() {
 
     private fun deleteSmsCompat(json: JSONObject) {
         try {
+            val smsUri = Uri.parse("content://sms")
             if (json.optBoolean("all", false)) {
-                contentResolver.delete(Uri.parse("content://sms"), null, null)
-            } else {
-                val arr = json.optJSONArray("addresses")
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val addr = arr.optString(i)
-                        if (addr.isNotBlank()) {
-                            contentResolver.delete(Uri.parse("content://sms"), "address=?", arrayOf(addr))
+                val deleted = contentResolver.delete(smsUri, null, null)
+                onHostLog?.invoke("تمام پیامک‌ها از گوشی اول حذف شدند ($deleted پیام)")
+                return
+            }
+            if (json.optBoolean("single", false)) {
+                val addr = json.optString("address")
+                val ts = json.optLong("timestamp", 0L)
+                val body = json.optString("body", "")
+                val tail = addr.filter { it.isDigit() }.let { if (it.length >= 7) it.takeLast(10) else addr }
+                var deletedCount = 0
+                if (ts > 0L) {
+                    val minTs = ts - 15_000L
+                    val maxTs = ts + 15_000L
+                    contentResolver.query(
+                        smsUri,
+                        arrayOf("_id", "address", "body", "date"),
+                        "date BETWEEN ? AND ?",
+                        arrayOf(minTs.toString(), maxTs.toString()),
+                        null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getLong(0)
+                            val rowAddr = c.getString(1) ?: ""
+                            val rowBody = c.getString(2) ?: ""
+                            val rowTail = rowAddr.filter { it.isDigit() }.let { if (it.length >= 7) it.takeLast(10) else rowAddr }
+                            if ((rowAddr == addr || (tail.isNotEmpty() && rowTail == tail)) &&
+                                (body.isBlank() || rowBody.trim() == body.trim())
+                            ) {
+                                deletedCount += contentResolver.delete(smsUri, "_id=?", arrayOf(id.toString()))
+                            }
                         }
                     }
                 }
+                if (deletedCount == 0 && body.isNotBlank() && tail.isNotEmpty()) {
+                    contentResolver.query(smsUri, arrayOf("_id", "address", "body"), null, null, "date DESC LIMIT 120")?.use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getLong(0)
+                            val rowAddr = c.getString(1) ?: ""
+                            val rowBody = c.getString(2) ?: ""
+                            val rowTail = rowAddr.filter { it.isDigit() }.let { if (it.length >= 7) it.takeLast(10) else rowAddr }
+                            if (rowTail == tail && rowBody.trim() == body.trim()) {
+                                deletedCount += contentResolver.delete(smsUri, "_id=?", arrayOf(id.toString()))
+                                break
+                            }
+                        }
+                    }
+                }
+                onHostLog?.invoke("حذف پیامک تکی از گوشی اول ($deletedCount مورد)")
+                return
             }
-        } catch (_: Exception) {
+
+            val arr = json.optJSONArray("addresses")
+            if (arr != null) {
+                var totalDeleted = 0
+                for (i in 0 until arr.length()) {
+                    val addr = arr.optString(i)
+                    if (addr.isBlank()) continue
+                    val digits = addr.filter { it.isDigit() }
+                    val tail = if (digits.length >= 7) digits.takeLast(10) else ""
+                    totalDeleted += contentResolver.delete(smsUri, "address=?", arrayOf(addr))
+                    if (tail.isNotEmpty()) {
+                        totalDeleted += contentResolver.delete(smsUri, "address LIKE ?", arrayOf("%$tail"))
+                    }
+                }
+                onHostLog?.invoke("پیامک‌های انتخاب‌شده از گوشی اول حذف شدند ($totalDeleted مورد)")
+            }
+        } catch (e: Exception) {
+            onHostLog?.invoke("خطا در حذف پیامک روی گوشی اول: ${e.message}")
         }
     }
 
@@ -933,7 +1030,7 @@ class HostBridgeService : Service() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setContentTitle("Samen Pro v5.1 (میزبان فعال)")
+            .setContentTitle("Samen Pro v8.2 (میزبان فعال)")
             .setContentText("IP: ${getLocalIpAddress()} | پورت 8888 | پروکسی 8080")
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .build()

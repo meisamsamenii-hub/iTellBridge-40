@@ -151,10 +151,10 @@ class MainActivity : AppCompatActivity() {
         // اگر لایسنس فعال است ولی هنوز نقش گوشی انتخاب نشده، ویزارد انتخاب نقش نمایش داده شود
         val savedRole = roleManager.getSavedRole()
         if (licenseManager.isActivated() && savedRole == RoleOnboardingManager.ROLE_UNSET) {
-            rootFrame.addView(roleManager.buildOnboardingView {
-                recreate()
-            })
+            val obView = roleManager.buildOnboardingView { recreate() }
+            rootFrame.addView(obView)
             setContentView(rootFrame)
+            CommercialThemeEngine.applyFontRecursively(this, rootFrame)
             checkRemoteRevocationNow(force = true)
             return
         }
@@ -205,6 +205,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContentView(rootFrame)
+        CommercialThemeEngine.applyFontRecursively(this, rootFrame)
         switchTab(0)
         updateSmsNavBadge()
 
@@ -315,6 +316,9 @@ class MainActivity : AppCompatActivity() {
             sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
             sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+            if (contactsManager.getContacts().isEmpty()) {
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
+            }
         }
         if (licenseManager.isActivated()) {
             checkRemoteRevocationNow(force = false)
@@ -360,7 +364,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۶.۷ • حالت گوشی اول (سیم‌کارت)" else "نسخه ۶.۷ • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۸.۲ تجاری • حالت گوشی اول (سیم‌کارت)" else "نسخه ۸.۲ تجاری • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -444,6 +448,7 @@ class MainActivity : AppCompatActivity() {
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
         val items = mutableListOf<String>()
         if (!isHost) {
+            items.add("📷 اسکن QR / وارد کردن کد اتصال سریع")
             items.add("📶 اتصال از طریق وای‌فای / بلوتوث / IP دستی")
             items.add("📱 انتخاب سیم‌کارت پیش‌فرض ($sim1Label / $sim2Label)")
             items.add("🔄 سوئیچ هوشمند وای‌فای ↔ بلوتوث")
@@ -451,17 +456,28 @@ class MainActivity : AppCompatActivity() {
             items.add("🖼 مجوز نمایش تمام‌صفحه تماس")
             items.add("⛔ قطع دستی اتصال")
         } else {
+            items.add("📷 نمایش کد QR اتصال سریع برای گوشی دوم")
             items.add("📡 فعال‌سازی خواندن کدهای USSD (Accessibility)")
             items.add("🔔 مجوز پاسخ و قطع تماس (مخصوص اندروید ۵ تا ۸)")
         }
+        if (!isHost) {
+            items.add("💾 پشتیبان‌گیری و خروجی پیامک‌ها و مخاطبین")
+        }
         items.add("🔓 رفع محدودیت باتری در قفل صفحه")
         items.add("🔁 تغییر نقش گوشی (گوشی اول ↔ گوشی دوم)")
+        items.add("📖 راهنمای سریع راه‌اندازی")
+        items.add("ℹ️ درباره ما و اطلاعات لایسنس")
 
         AlertDialog.Builder(this)
             .setTitle("⚙️ تنظیمات Samen Pro")
             .setItems(items.toTypedArray()) { _, which ->
                 val chosen = items[which]
                 when {
+                    chosen.contains("نمایش کد QR") -> QuickPairQrManager.showHostQrDialog(this)
+                    chosen.contains("اسکن QR") -> QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
+                        if (ip.isNotBlank()) connectToHost(ip)
+                        else if (bt.isNotBlank()) connectToHostBluetooth(bt, "Host")
+                    }
                     chosen.contains("اتصال از طریق") -> showConnectionPickerDialog()
                     chosen.contains("انتخاب سیم‌کارت") -> showSimPickerDialog()
                     chosen.contains("سوئیچ هوشمند") -> toggleAutoSwitchSetting()
@@ -479,6 +495,9 @@ class MainActivity : AppCompatActivity() {
                         try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
                     }
                     chosen.contains("محدودیت باتری") -> requestBatteryUnrestricted()
+                    chosen.contains("پشتیبان‌گیری") -> exportSmsAndContactsBackup()
+                    chosen.contains("راهنمای سریع") -> showBeginnerGuideDialog()
+                    chosen.contains("درباره ما") -> showAboutUsDialog()
                     chosen.contains("تغییر نقش") -> {
                         roleManager.resetRole()
                         recreate()
@@ -501,6 +520,13 @@ class MainActivity : AppCompatActivity() {
         for (d in btDevices) {
             options.add("🔵 بلوتوث: ${d.name}")
             actions.add { connectToHostBluetooth(d.address, d.name) }
+        }
+        options.add("📷 اسکن QR / کد اتصال سریع")
+        actions.add {
+            QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
+                if (ip.isNotBlank()) connectToHost(ip)
+                else if (bt.isNotBlank()) connectToHostBluetooth(bt, "Host")
+            }
         }
         options.add("⌨️ وارد کردن دستی IP گوشی اول")
         actions.add { showManualIpDialog() }
@@ -661,15 +687,21 @@ class MainActivity : AppCompatActivity() {
                 sendEncryptedToHost(json.toString())
             },
             onDial = { num -> makeRemoteCall(num) },
-            onDeleteSms = { addr, ts ->
+            onDeleteSms = { addr, ts, body ->
                 val norm = contactsManager.normalizePhone(addr).ifBlank { addr }
                 val prefs = getSharedPreferences("itell_deleted_v4", Context.MODE_PRIVATE)
                 val set = (prefs.getStringSet("deleted_sms_keys", emptySet()) ?: emptySet()).toMutableSet()
                 set.add("$norm|$ts")
                 prefs.edit().putStringSet("deleted_sms_keys", set).apply()
                 allSms.removeAll { it.timestamp == ts && contactsManager.normalizePhone(it.address).ifBlank { it.address } == norm }
-                val arr = org.json.JSONArray().put(addr)
-                sendEncryptedToHost(JSONObject().put("type", "CMD_DELETE_SMS").put("addresses", arr).toString())
+                val cmd = JSONObject().apply {
+                    put("type", "CMD_DELETE_SMS")
+                    put("single", true)
+                    put("address", addr)
+                    put("timestamp", ts)
+                    put("body", body)
+                }
+                sendEncryptedToHost(cmd.toString())
             },
             onDeleteThread = { addr, msgs ->
                 val norm = contactsManager.normalizePhone(addr).ifBlank { addr }
@@ -889,7 +921,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v6.7 آماده...\n"
+            text = "Samen Pro v8.2 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -970,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
         btnInCallAnswer = TextView(this).apply {
             text = "پاسخ"; textSize = 17f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
             background = roundedBg(colGreen, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(120), dp(64)).apply { setMargins(dp(16), 0, dp(16), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(105), dp(64)).apply { setMargins(dp(6), 0, dp(6), 0) }
             setOnClickListener {
                 ClientBridgeService.stopRingtone()
                 sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
@@ -985,7 +1017,7 @@ class MainActivity : AppCompatActivity() {
         val btnEnd = TextView(this).apply {
             text = "قطع تماس"; textSize = 17f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
             background = roundedBg(colRed, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(120), dp(64)).apply { setMargins(dp(16), 0, dp(16), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(105), dp(64)).apply { setMargins(dp(6), 0, dp(6), 0) }
             setOnClickListener {
                 ClientBridgeService.stopRingtone()
                 sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
@@ -993,7 +1025,23 @@ class MainActivity : AppCompatActivity() {
                 hideInCallScreen()
             }
         }
+        val btnRejectWithSms = TextView(this).apply {
+            text = "💬 رد + پیامک"
+            textSize = 13.5f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+            background = roundedBg(colAmber, 45)
+            layoutParams = LinearLayout.LayoutParams(dp(115), dp(64)).apply { setMargins(dp(8), 0, dp(8), 0) }
+            setOnClickListener {
+                val targetNum = inCallNumber.text.toString().replace(Regex("[^0-9+]"), "")
+                ClientBridgeService.stopRingtone()
+                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+                hideInCallScreen()
+                if (targetNum.isNotBlank()) {
+                    showQuickRejectSmsDialog(targetNum)
+                }
+            }
+        }
         bottomRow.addView(btnInCallAnswer)
+        bottomRow.addView(btnRejectWithSms)
         bottomRow.addView(btnEnd)
         overlay.addView(bottomRow)
         return overlay
@@ -1204,10 +1252,11 @@ class MainActivity : AppCompatActivity() {
                     val sBody = o.optString("body")
                     val sTs = o.optLong("timestamp", System.currentTimeMillis())
                     val out = o.optBoolean("outgoing", false)
+                    val st = o.optString("status", "")
                     val key = "${contactsManager.normalizePhone(sAddr).ifBlank { sAddr }}|$sTs"
                     if (!hiddenSms.contains(key)) {
-                        allSms.add(SmsItem(sAddr, sBody, sTs, out))
-                        uiList.add(SmsUiManager.SmsModel(sAddr, sBody, sTs, out))
+                        allSms.add(SmsItem(sAddr, sBody, sTs, out, st))
+                        uiList.add(SmsUiManager.SmsModel(sAddr, sBody, sTs, out, st))
                     }
                 }
                 runOnUiThread {
@@ -1290,6 +1339,135 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showQuickRejectSmsDialog(phone: String) {
+        val options = arrayOf(
+            "در حال رانندگی هستم، بعداً تماس می‌گیرم.",
+            "الان در جلسه هستم، لطفاً پیامک بدهید.",
+            "امکان پاسخگویی ندارم، در اولین فرصت تماس می‌گیرم."
+        )
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("ارسال پیامک سریع به $phone")
+            .setItems(options) { _, which ->
+                val json = JSONObject().apply {
+                    put("type", "CMD_SEND_SMS")
+                    put("to", phone)
+                    put("body", options[which])
+                    put("simSlot", selectedSimSlot)
+                }
+                sendEncryptedToHost(json.toString())
+                Toast.makeText(this, "پیامک رد تماس ارسال شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+        CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
+    }
+
+    private fun showAboutUsDialog() {
+        val myId = licenseManager.getDeviceId()
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        box.addView(TextView(this).apply {
+            text = "Samen Pro — نسخه تجاری ۸.۲"
+            textSize = 18f
+            setTextColor(colAccent)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
+        box.addView(TextView(this).apply {
+            text = "سامانه هوشمند پل ارتباطی دو گوشی موبایل (تماس، پیامک، کدهای USSD و انتقال امن شبکه و بلوتوث با رمزنگاری AES-256).
+
+" +
+                    "• طراحی و توسعه: تیم مهندسی ثامن‌نت (میثم سامنی)
+" +
+                    "• شناسه اختصاصی این دستگاه: $myId
+" +
+                    "• پشتیبانی و فروش لایسنس: @malayernet"
+            textSize = 13.5f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, 0, 0, dp(14))
+        })
+        box.addView(styledButton("📖 مشاهده راهنمای قدم‌به‌قدم راه‌اندازی", colAccent) {
+            showBeginnerGuideDialog()
+        })
+        scroll.addView(box)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("ℹ️ درباره ما و اطلاعات لایسنس")
+            .setView(scroll)
+            .setPositiveButton("بستن", null)
+            .show()
+        CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
+    }
+
+    private fun showBeginnerGuideDialog() {
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        val stepsText = """
+            گام ۱ — راه‌اندازی گوشی اول (دارای سیم‌کارت):
+            • برنامه را نصب کرده و نقش «گوشی اول (میزبان)» را انتخاب کنید.
+            • تمام مجوزهای پیامک، تماس و مخاطبین را Allow کنید.
+            • برای اجرای کدهای USSD، از منوی ⚙️ تنظیمات گزینه «فعال‌سازی خواندن کدهای USSD» را زده و تیک Samen Pro را روشن کنید.
+
+            گام ۲ — اتصال سریع گوشی دوم (اصلی):
+            • هر دو گوشی را به یک وای‌فای یا هات‌اسپات وصل کنید (یا بلوتوث دو گوشی را جفت کنید).
+            • برنامه را در گوشی دوم باز کرده و نقش «گوشی دوم (اصلی)» را بزنید.
+            • می‌توانید از ⚙️ تنظیمات ← «اسکن QR / کد اتصال سریع» در کمتر از ۲ ثانیه متصل شوید.
+
+            گام ۳ — فعال‌سازی تماس از اپ تلفن خود گوشی:
+            • در گوشی دوم (اندروید ۱۰ به بالا)، از ⚙️ تنظیمات گزینه «اتصال به اپ تلفن گوشی» را انتخاب کنید تا با شماره‌گیر خود گوشی هم تماس بگیرید.
+        """.trimIndent()
+        box.addView(TextView(this).apply {
+            text = stepsText
+            textSize = 13f
+            setLineSpacing(dp(4).toFloat(), 1f)
+        })
+        scroll.addView(box)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("📖 راهنمای سریع کاربر")
+            .setView(scroll)
+            .setPositiveButton("متوجه شدم", null)
+            .show()
+        CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
+    }
+
+    private fun exportSmsAndContactsBackup() {
+        try {
+            val sb = StringBuilder()
+            sb.append("=== Samen Pro Backup ===
+")
+            sb.append("Contacts (${contactsManager.getContacts().size}):
+")
+            for (c in contactsManager.getContacts()) {
+                sb.append("${c.name} : ${c.phone}
+")
+            }
+            sb.append("
+Messages (${allSms.size}):
+")
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+            for (m in allSms) {
+                val dir = if (m.isOutgoing) "ارسالی" else "دریافتی"
+                sb.append("[${fmt.format(Date(m.timestamp))}] ($dir) ${m.address}: ${m.body}
+")
+            }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "پشتیبان پیامک‌ها و مخاطبین Samen Pro")
+                putExtra(Intent.EXTRA_TEXT, sb.toString())
+            }
+            startActivity(Intent.createChooser(sendIntent, "ذخیره یا ارسال فایل پشتیبان"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "خطا در تهیه پشتیبان: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun showUssdResponseDialog(ussdText: String, interactive: Boolean) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(14), dp(18), dp(8)) }
         box.addView(TextView(this).apply { text = ussdText; textSize = 14.5f; setTextIsSelectable(true); setPadding(0, 0, 0, dp(10)) })
@@ -1348,6 +1526,11 @@ class MainActivity : AppCompatActivity() {
         } else if (safeIndex == 2) {
             if (::smsUiManager.isInitialized) smsUiManager.refreshThreads()
             updateSmsNavBadge()
+        } else if (safeIndex == 3) {
+            if (isConnected && contactsManager.getContacts().isEmpty()) {
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
+            }
+            refreshContactsUI(if (::contactSearchInput.isInitialized) contactSearchInput.text.toString() else "")
         }
         tabDashboard.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
         tabCalls.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
@@ -1355,6 +1538,7 @@ class MainActivity : AppCompatActivity() {
         tabContacts.visibility = if (safeIndex == 3) View.VISIBLE else View.GONE
         tabLogs.visibility = if (safeIndex == 4) View.VISIBLE else View.GONE
 
+        CommercialThemeEngine.applyFontRecursively(this, contentContainer)
         navButtons.forEach { tv ->
             val btnTabIdx = (tv.tag as? Int) ?: -1
             if (btnTabIdx == safeIndex) {
@@ -1559,7 +1743,7 @@ class MainActivity : AppCompatActivity() {
         val perms = mutableListOf(
             Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
             Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG,
-            Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO
+            Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

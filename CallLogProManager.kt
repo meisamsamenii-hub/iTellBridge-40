@@ -42,8 +42,11 @@ class CallLogProManager(
 
     private val allCalls = mutableListOf<CallItem>()
     private var onlyMissed = false
+    private var currentSimSlot = -1
+    private var onSimSlotChanged: ((Int) -> Unit)? = null
 
     private lateinit var dialInput: EditText
+    private lateinit var glassDialpadCard: LinearLayout
     private lateinit var t9ResultsContainer: LinearLayout
     private lateinit var callListContainer: LinearLayout
     private lateinit var filterAllBtn: TextView
@@ -80,6 +83,31 @@ class CallLogProManager(
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val simPillBtn = TextView(context).apply {
+            text = "SIM: خودکار"
+            textSize = 11.5f
+            setTextColor(colCyan)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(colCard, 12)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                currentSimSlot = when (currentSimSlot) {
+                    -1 -> 0
+                    0 -> 1
+                    else -> -1
+                }
+                text = when (currentSimSlot) {
+                    0 -> "SIM 1"
+                    1 -> "SIM 2"
+                    else -> "SIM: خودکار"
+                }
+                onSimSlotChanged?.invoke(currentSimSlot)
+            }
+        }
         val bulkDelBtn = TextView(context).apply {
             text = "🗑 حذف"
             textSize = 12f
@@ -100,6 +128,7 @@ class CallLogProManager(
             setOnClickListener { onRequestSync() }
         }
         topBar.addView(title)
+        topBar.addView(simPillBtn)
         topBar.addView(bulkDelBtn)
         topBar.addView(syncBtn)
         root.addView(topBar)
@@ -120,12 +149,17 @@ class CallLogProManager(
             hint = "شماره یا کد USSD (مثلاً *100#)"
             setHintTextColor(colMuted)
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
             isSingleLine = true
+            showSoftInputOnFocus = false
             background = null
             textDirection = View.TEXT_DIRECTION_LTR
             gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                if (::glassDialpadCard.isInitialized) glassDialpadCard.visibility = View.VISIBLE
+            }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -148,9 +182,150 @@ class CallLogProManager(
             }
         }
 
+        val keypadToggleBtn = TextView(context).apply {
+            text = "⌨"
+            textSize = 16f
+            setTextColor(colCyan)
+            gravity = Gravity.CENTER
+            background = roundedBg(Color.parseColor("#38BDF822"), 12)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener {
+                if (::glassDialpadCard.isInitialized) {
+                    glassDialpadCard.visibility = if (glassDialpadCard.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                }
+            }
+        }
+
+        val backspaceBtn = TextView(context).apply {
+            text = "⌫"
+            textSize = 16f
+            setTextColor(colMuted)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) }
+            setOnClickListener {
+                val cur = dialInput.text.toString()
+                if (cur.isNotEmpty()) {
+                    dialInput.setText(cur.substring(0, cur.length - 1))
+                    dialInput.setSelection(dialInput.text.length)
+                }
+            }
+            setOnLongClickListener {
+                dialInput.setText("")
+                true
+            }
+        }
+
         dialRow.addView(dialInput)
+        dialRow.addView(backspaceBtn)
+        dialRow.addView(keypadToggleBtn)
         dialRow.addView(callBtn)
         root.addView(dialRow)
+
+        // Collapsible Glass T9 Numeric Dialpad
+        glassDialpadCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#131D33"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#2A3B5C"))
+            }
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), 0, dp(14), dp(8)) }
+        }
+
+        val padHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(6), dp(6))
+        }
+        val padHint = TextView(context).apply {
+            text = "شماره‌گیر شیشه‌ای (نگه‌داشتن 0 برای +)"
+            textSize = 11f
+            setTextColor(colMuted)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val hidePadBtn = TextView(context).apply {
+            text = "▼ مخفی کردن کیبورد"
+            textSize = 11.5f
+            setTextColor(colCyan)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setOnClickListener { glassDialpadCard.visibility = View.GONE }
+        }
+        padHeader.addView(padHint)
+        padHeader.addView(hidePadBtn)
+        glassDialpadCard.addView(padHeader)
+
+        val keyRows = listOf(
+            listOf(Pair("1", ""), Pair("2", "ABC"), Pair("3", "DEF")),
+            listOf(Pair("4", "GHI"), Pair("5", "JKL"), Pair("6", "MNO")),
+            listOf(Pair("7", "PQRS"), Pair("8", "TUV"), Pair("9", "WXYZ")),
+            listOf(Pair("*", ""), Pair("0", "+"), Pair("#", ""))
+        )
+
+        for (r in keyRows) {
+            val rowLayout = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            }
+            for ((digit, sub) in r) {
+                val keyBox = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#1D2B47"))
+                        cornerRadius = dp(12).toFloat()
+                        setStroke(1, Color.parseColor("#33476E"))
+                    }
+                    setPadding(0, dp(7), 0, dp(7))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        setMargins(dp(4), 0, dp(4), 0)
+                    }
+                    setOnClickListener {
+                        dialInput.append(digit)
+                    }
+                    if (digit == "0") {
+                        setOnLongClickListener {
+                            dialInput.append("+")
+                            true
+                        }
+                    }
+                }
+                val dTv = TextView(context).apply {
+                    text = digit
+                    textSize = 18f
+                    setTextColor(Color.WHITE)
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                }
+                val sTv = TextView(context).apply {
+                    text = if (sub.isEmpty()) " " else sub
+                    textSize = 9.5f
+                    setTextColor(colMuted)
+                    gravity = Gravity.CENTER
+                }
+                keyBox.addView(dTv)
+                keyBox.addView(sTv)
+                rowLayout.addView(keyBox)
+            }
+            glassDialpadCard.addView(rowLayout)
+        }
+        root.addView(glassDialpadCard)
 
         // Quick USSD Bar for 1-tap USSD execution
         val ussdScroll = HorizontalScrollView(context).apply {

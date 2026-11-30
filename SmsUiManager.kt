@@ -30,7 +30,7 @@ class SmsUiManager(
     private val context: Context,
     private val onSendSms: (to: String, body: String, simSlot: Int) -> Unit,
     private val onDial: (number: String) -> Unit,
-    private val onDeleteSms: (address: String, timestamp: Long) -> Unit,
+    private val onDeleteSms: (address: String, timestamp: Long, body: String) -> Unit,
     private val onDeleteThread: (address: String, messages: List<SmsModel>) -> Unit = { _, _ -> },
     private val onBulkDeleteThreads: (threads: Map<String, List<SmsModel>>, deleteAll: Boolean) -> Unit = { _, _ -> },
     private val onRequestSync: () -> Unit,
@@ -56,6 +56,7 @@ class SmsUiManager(
     private var activeChatAddress: String? = null
     private var selectedSimSlot: Int = -1
     private var searchQuery: String = ""
+    private var smsFilterMode: Int = 0 // 0=All, 1=Bank/OTP, 2=Personal
 
     // Persistent root containers (never rebuilt while typing!)
     private lateinit var rootContainer: FrameLayout
@@ -177,6 +178,46 @@ class SmsUiManager(
         }
         page.addView(searchBox)
 
+        // Smart Filter Chips: همه / بانکی و رمز / شخصی
+        val filterBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(14), 0, dp(14), dp(8))
+        }
+        val filterSpecs = listOf(
+            Pair(0, "همه پیام‌ها"),
+            Pair(1, "🏦 بانکی و رمز"),
+            Pair(2, "👤 شخصی")
+        )
+        val filterViews = mutableListOf<TextView>()
+        fun updateSmsFilterChips() {
+            filterViews.forEachIndexed { idx, tv ->
+                val active = (smsFilterMode == idx)
+                tv.background = roundedBg(if (active) colAccent else colCard, 12)
+                tv.setTextColor(if (active) Color.BLACK else Color.WHITE)
+                tv.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }
+        for ((mode, label) in filterSpecs) {
+            val chip = TextView(context).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (mode < 2) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    smsFilterMode = mode
+                    updateSmsFilterChips()
+                    renderThreadsList()
+                }
+            }
+            filterViews.add(chip)
+            filterBar.addView(chip)
+        }
+        updateSmsFilterChips()
+        page.addView(filterBar)
+
         // Scrollable Threads Container
         val scroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -236,6 +277,8 @@ class SmsUiManager(
         chatHeaderSub = TextView(context).apply {
             textSize = 12f
             setTextColor(colMuted)
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.LEFT
         }
         titleCol.addView(chatHeaderTitle)
         titleCol.addView(chatHeaderSub)
@@ -282,6 +325,79 @@ class SmsUiManager(
         }
         chatScrollView.addView(chatMessagesContainer)
         page.addView(chatScrollView)
+
+        // Quick Reply Templates Bar (1-tap insert or instant send)
+        val quickRepliesScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val quickRepliesRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val prefsTpl = context.getSharedPreferences("itell_sms_templates_v1", Context.MODE_PRIVATE)
+        val defaultTemplates = listOf(
+            "در حال رانندگی هستم، بعداً تماس می‌گیرم.",
+            "الان جلسه هستم، لطفاً پیامک بدهید.",
+            "باشه، ممنون از اطلاع‌رسانی شما.",
+            "شماره کارت یا اطلاعات را پیامک کنید."
+        )
+        fun rebuildTemplatesBar() {
+            quickRepliesRow.removeAllViews()
+            val customRaw = prefsTpl.getString("custom_list", "") ?: ""
+            val customItems = if (customRaw.isBlank()) emptyList() else customRaw.split("||").filter { it.isNotBlank() }
+            val allTemplates = customItems + defaultTemplates
+            for (tpl in allTemplates) {
+                val chip = TextView(context).apply {
+                    text = "⚡ $tpl"
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#E0F2FE"))
+                    background = roundedBg(Color.parseColor("#1E293B"), 14)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener {
+                        if (::messageInput.isInitialized) {
+                            val cur = messageInput.text.toString()
+                            messageInput.setText(if (cur.isBlank()) tpl else "$cur $tpl")
+                            messageInput.setSelection(messageInput.text.length)
+                        }
+                    }
+                }
+                quickRepliesRow.addView(chip)
+            }
+            val addTplBtn = TextView(context).apply {
+                text = "＋ قالب جدید"
+                textSize = 11.5f
+                setTextColor(Color.BLACK)
+                setTypeface(null, Typeface.BOLD)
+                background = roundedBg(colAccent, 14)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener {
+                    val et = EditText(context).apply { hint = "متن پیامک آماده دلخواه شما..." }
+                    android.app.AlertDialog.Builder(context)
+                        .setTitle("افزودن قالب پیامک آماده")
+                        .setView(et)
+                        .setPositiveButton("ذخیره") { _, _ ->
+                            val txt = et.text.toString().trim()
+                            if (txt.isNotEmpty()) {
+                                val updated = (listOf(txt) + customItems).distinct().take(10)
+                                prefsTpl.edit().putString("custom_list", updated.joinToString("||")).apply()
+                                rebuildTemplatesBar()
+                            }
+                        }
+                        .setNegativeButton("انصراف", null)
+                        .show()
+                }
+            }
+            quickRepliesRow.addView(addTplBtn)
+        }
+        rebuildTemplatesBar()
+        quickRepliesScroll.addView(quickRepliesRow)
+        page.addView(quickRepliesScroll)
 
         // Fixed Bottom Composer Bar (NEVER destroyed while typing -> Keyboard stays open!)
         val composer = LinearLayout(context).apply {
@@ -436,7 +552,17 @@ class SmsUiManager(
             .mapNotNull { (_, msgs) -> msgs.maxByOrNull { it.timestamp } }
             .sortedByDescending { it.timestamp }
             .filter { m ->
-                if (searchQuery.isEmpty()) true
+                val isBankOrService = m.address.any { it.isLetter() } ||
+                        m.address.startsWith("98") && m.address.length <= 8 ||
+                        m.address.length <= 7 ||
+                        m.body.contains("بانک") || m.body.contains("رمز") || m.body.contains("واریز") || m.body.contains("برداشت")
+                val modeOk = when (smsFilterMode) {
+                    1 -> isBankOrService
+                    2 -> !isBankOrService
+                    else -> true
+                }
+                if (!modeOk) false
+                else if (searchQuery.isEmpty()) true
                 else {
                     val name = resolveContactName(m.address) ?: ""
                     name.contains(searchQuery, ignoreCase = true) ||
@@ -494,11 +620,14 @@ class SmsUiManager(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
+            val isPhoneTitle = (resolved == null)
             val nameTv = TextView(context).apply {
                 text = displayName
                 textSize = 15f
                 setTextColor(Color.WHITE)
                 setTypeface(null, Typeface.BOLD)
+                textDirection = if (isPhoneTitle) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_ANY_RTL
+                gravity = if (isPhoneTitle) Gravity.LEFT else Gravity.RIGHT
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -919,7 +1048,7 @@ class SmsUiManager(
                     copyText(msg.body)
                     Toast.makeText(context, "متن کپی شد", Toast.LENGTH_SHORT).show()
                 } else {
-                    onDeleteSms(msg.address, msg.timestamp)
+                    onDeleteSms(msg.address, msg.timestamp, msg.body)
                     allMessages.removeAll { it.timestamp == msg.timestamp && it.body == msg.body }
                     renderActiveChatMessages(scrollToBottom = false)
                 }
