@@ -469,12 +469,29 @@ class HostBridgeService : Service() {
             val label = if (enable) "اینترنت سیم‌کارت گوشی اول روشن شد ✅" else "اینترنت سیم‌کارت گوشی اول خاموش شد ⛔"
             onHostLog?.invoke(label)
             sendFeedback(label)
-        } else {
-            val msg = "سیستم‌عامل اجازه تغییر خودکار دیتا را نداد؛ روی گوشی اول مجوز سیستمی یا دسترسی Root نیاز است."
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ sendHostStatus() }, 800L)
+            return
+        }
+
+        // روش بدون روت و کامپیوتر: لمس خودکار دکمه داده تلفن همراه در منوی تنظیمات سریع از طریق Accessibility
+        val startedAcc = UssdAccessibilityService.toggleMobileDataViaQuickSettings { clickedOk ->
+            if (clickedOk) {
+                val label = "وضعیت اینترنت سیم‌کارت گوشی اول از طریق منوی سریع تغییر کرد ✅"
+                onHostLog?.invoke(label)
+                sendFeedback(label)
+            } else {
+                val msg = "دکمه داده همراه در منوی سریع پیدا نشد؛ مطمئن شوید آیکون Mobile Data در ردیف اول پنل گوشی اول قرار دارد."
+                onHostLog?.invoke(msg)
+                sendFeedback(msg)
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ sendHostStatus() }, 900L)
+        }
+
+        if (!startedAcc) {
+            val msg = "برای تغییر خودکار اینترنت بدون روت، سرویس دسترس‌پذیری (Accessibility) Samen Pro را در گوشی اول روشن کنید."
             onHostLog?.invoke(msg)
             sendFeedback(msg)
         }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ sendHostStatus() }, 800L)
     }
 
     private fun toggleHostHotspot(enable: Boolean) {
