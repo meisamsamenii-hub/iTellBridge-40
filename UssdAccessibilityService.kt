@@ -194,7 +194,7 @@ class UssdAccessibilityService : AccessibilityService() {
                             }
                         }
                         for (i in 0 until node.childCount) {
-                            walk(node.getChildAt(i))
+                            walk(node?.getChild(i))
                         }
                     }
                     try {
@@ -217,7 +217,7 @@ class UssdAccessibilityService : AccessibilityService() {
                                             n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                                         }
                                     }
-                                    for (i in 0 until n.childCount) confirmDialog(n.getChildAt(i))
+                                    for (i in 0 until n.childCount) confirmDialog(n?.getChild(i))
                                 }
                                 confirmDialog(dlgRoot)
                             }
