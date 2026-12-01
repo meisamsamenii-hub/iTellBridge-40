@@ -473,8 +473,25 @@ class HostBridgeService : Service() {
             return
         }
 
+        // روشن کردن موقت صفحه نمایش در صورت قفل بودن گوشی اول تا منوی تنظیمات سریع در دسترس قرار گیرد
+        var tempWakeLock: PowerManager.WakeLock? = null
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            tempWakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                "SamenPro::DataToggleWake"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(12_000L)
+            }
+        } catch (_: Exception) {}
+
         // روش بدون روت و کامپیوتر: لمس خودکار دکمه داده تلفن همراه در منوی تنظیمات سریع از طریق Accessibility
         val startedAcc = UssdAccessibilityService.toggleMobileDataViaQuickSettings { clickedOk ->
+            try { if (tempWakeLock?.isHeld == true) tempWakeLock?.release() } catch (_: Exception) {}
             if (clickedOk) {
                 val label = "وضعیت اینترنت سیم‌کارت گوشی اول از طریق منوی سریع تغییر کرد ✅"
                 onHostLog?.invoke(label)
@@ -488,6 +505,7 @@ class HostBridgeService : Service() {
         }
 
         if (!startedAcc) {
+            try { if (tempWakeLock?.isHeld == true) tempWakeLock?.release() } catch (_: Exception) {}
             val msg = "برای تغییر خودکار اینترنت بدون روت، سرویس دسترس‌پذیری (Accessibility) Samen Pro را در گوشی اول روشن کنید."
             onHostLog?.invoke(msg)
             sendFeedback(msg)

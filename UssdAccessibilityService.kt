@@ -224,6 +224,7 @@ class UssdAccessibilityService : AccessibilityService() {
                         } catch (_: Exception) {}
                         handler.postDelayed({
                             try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Exception) {}
+                            try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Exception) {}
                             onResult(true)
                         }, 350L)
                     }, 450L)
@@ -239,7 +240,7 @@ class UssdAccessibilityService : AccessibilityService() {
                 }
             }
 
-            handler.postDelayed({ searchAndClickDataTile(0) }, 550L)
+            handler.postDelayed({ searchAndClickDataTile(0) }, 800L)
             return true
         } catch (_: Exception) {
             return false
