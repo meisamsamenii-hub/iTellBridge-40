@@ -26,6 +26,8 @@ class DashboardProManager(
     private val onFindHost: () -> Unit,
     private val onToggleAudioMode: () -> Unit,
     private val onSyncAll: () -> Unit,
+    private val onToggleHostData: (Boolean) -> Unit = {},
+    private val onToggleHostHotspot: (Boolean) -> Unit = {},
     private val onOpenSettingsMenu: () -> Unit
 ) {
     private lateinit var statusDot: View
@@ -36,6 +38,12 @@ class DashboardProManager(
     private lateinit var alertBannerTv: TextView
     private lateinit var mainActionBtn: TextView
     private lateinit var latestOtpTv: TextView
+    private var hostDataTileIcon: TextView? = null
+    private var hostDataTileLabel: TextView? = null
+    private var hostHotspotTileIcon: TextView? = null
+    private var hostHotspotTileLabel: TextView? = null
+    private var isHostDataOn: Boolean = false
+    private var isHostHotspotOn: Boolean = false
 
     private val colBg = Color.parseColor("#0B1120")
     private val colCard = Color.parseColor("#162036")
@@ -186,11 +194,91 @@ class DashboardProManager(
             actionsRow.addView(quickTile("🔄", "همگام‌سازی", colEmerald, onSyncAll))
             root.addView(actionsRow)
 
+            // Remote Host Network Controls (Mobile Data & Wi-Fi Hotspot)
+            val netRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(14) }
+            }
+
+            val dataTile = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundedBg(colCard, 16)
+                setPadding(dp(8), dp(14), dp(8), dp(14))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(4), 0, dp(4), 0)
+                }
+                setOnClickListener {
+                    val targetState = !isHostDataOn
+                    onToggleHostData(targetState)
+                }
+            }
+            hostDataTileIcon = TextView(context).apply {
+                text = "🌐"
+                textSize = 20f
+                gravity = Gravity.CENTER
+            }
+            hostDataTileLabel = TextView(context).apply {
+                text = "اینترنت گوشی اول"
+                textSize = 11.5f
+                setTextColor(colCyan)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            }
+            dataTile.addView(hostDataTileIcon)
+            dataTile.addView(hostDataTileLabel)
+
+            val hotspotTile = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundedBg(colCard, 16)
+                setPadding(dp(8), dp(14), dp(8), dp(14))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(4), 0, dp(4), 0)
+                }
+                setOnClickListener {
+                    val targetState = !isHostHotspotOn
+                    onToggleHostHotspot(targetState)
+                }
+            }
+            hostHotspotTileIcon = TextView(context).apply {
+                text = "📡"
+                textSize = 20f
+                gravity = Gravity.CENTER
+            }
+            hostHotspotTileLabel = TextView(context).apply {
+                text = "هات‌اسپات گوشی اول"
+                textSize = 11.5f
+                setTextColor(colEmerald)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            }
+            hotspotTile.addView(hostHotspotTileIcon)
+            hotspotTile.addView(hostHotspotTileLabel)
+
+            netRow.addView(dataTile)
+            netRow.addView(hotspotTile)
+            root.addView(netRow)
+
             // بخش نمایش رمز پویا روی داشبورد به درخواست کاربر برای امنیت بیشتر حذف شد
         }
 
         scroll.addView(root)
         return scroll
+    }
+
+    fun updateHostNetworkState(dataEnabled: Boolean, hotspotEnabled: Boolean) {
+        isHostDataOn = dataEnabled
+        isHostHotspotOn = hotspotEnabled
+        hostDataTileLabel?.text = if (dataEnabled) "اینترنت گوشی اول: روشن ✅" else "اینترنت گوشی اول: خاموش ⛔"
+        hostDataTileLabel?.setTextColor(if (dataEnabled) colEmerald else colRose)
+        hostHotspotTileLabel?.text = if (hotspotEnabled) "هات‌اسپات اول: روشن 📶" else "هات‌اسپات اول: خاموش ⛔"
+        hostHotspotTileLabel?.setTextColor(if (hotspotEnabled) colEmerald else colAmber)
     }
 
     fun updateConnectionState(

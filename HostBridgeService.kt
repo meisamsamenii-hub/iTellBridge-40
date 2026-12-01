@@ -323,7 +323,7 @@ class HostBridgeService : Service() {
         )
 
         startStatusMonitorLoop()
-        onHostLog?.invoke("میزبان v8.2 روی ${getLocalIpAddress()}:8888 و پروکسی 8080 فعال شد.")
+        onHostLog?.invoke("میزبان v8.4 روی ${getLocalIpAddress()}:8888 و پروکسی 8080 فعال شد.")
         return START_STICKY
     }
 
@@ -402,6 +402,139 @@ class HostBridgeService : Service() {
         }
     }
 
+    private fun isMobileDataEnabledHost(): Boolean {
+        return try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                tm.isDataEnabled
+            } else {
+                val m = Class.forName(tm.javaClass.name).getDeclaredMethod("getDataEnabled")
+                m.isAccessible = true
+                m.invoke(tm) as? Boolean ?: false
+            }
+        } catch (_: Exception) {
+            try {
+                android.provider.Settings.Global.getInt(contentResolver, "mobile_data", 0) == 1
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun isHotspotEnabledHost(): Boolean {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val m = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
+            m.isAccessible = true
+            m.invoke(wm) as? Boolean ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun toggleHostMobileData(enable: Boolean) {
+        var success = false
+        try {
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val m = tm.javaClass.getMethod("setDataEnabled", Boolean::class.javaPrimitiveType)
+                m.invoke(tm, enable)
+                success = true
+            } else {
+                val m = Class.forName(tm.javaClass.name).getDeclaredMethod("setDataEnabled", Boolean::class.javaPrimitiveType)
+                m.isAccessible = true
+                m.invoke(tm, enable)
+                success = true
+            }
+        } catch (_: Exception) {}
+
+        if (!success) {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                val m = Class.forName(cm.javaClass.name).getDeclaredMethod("setMobileDataEnabled", Boolean::class.javaPrimitiveType)
+                m.isAccessible = true
+                m.invoke(cm, enable)
+                success = true
+            } catch (_: Exception) {}
+        }
+
+        if (!success) {
+            try {
+                val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", if (enable) "svc data enable" else "svc data disable"))
+                if (proc.waitFor() == 0) success = true
+            } catch (_: Exception) {}
+        }
+
+        if (success) {
+            val label = if (enable) "اینترنت سیم‌کارت گوشی اول روشن شد ✅" else "اینترنت سیم‌کارت گوشی اول خاموش شد ⛔"
+            onHostLog?.invoke(label)
+            sendFeedback(label)
+        } else {
+            val msg = "سیستم‌عامل اجازه تغییر خودکار دیتا را نداد؛ روی گوشی اول مجوز سیستمی یا دسترسی Root نیاز است."
+            onHostLog?.invoke(msg)
+            sendFeedback(msg)
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ sendHostStatus() }, 800L)
+    }
+
+    private fun toggleHostHotspot(enable: Boolean) {
+        var success = false
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (enable) {
+                @Suppress("DEPRECATION")
+                if (wm.isWifiEnabled) wm.isWifiEnabled = false
+            }
+            // روش ۱: متد کلاسیک setWifiApEnabled (اندروید ۵ تا ۷.۱ مثل J2)
+            val getCfg = wm.javaClass.getMethod("getWifiApConfiguration")
+            val apCfg = getCfg.invoke(wm)
+            val setAp = wm.javaClass.getMethod("setWifiApEnabled", android.net.wifi.WifiConfiguration::class.java, Boolean::class.javaPrimitiveType)
+            val res = setAp.invoke(wm, apCfg, enable) as? Boolean ?: false
+            if (res) success = true
+        } catch (_: Exception) {}
+
+        // روش ۲: ConnectivityManager.startTethering / stopTethering (اندروید ۸ تا ۱۳+)
+        if (!success) {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                if (enable) {
+                    val cbClass = Class.forName("android.net.ConnectivityManager\$OnStartTetheringCallback")
+                    val startMethod = cm.javaClass.getMethod(
+                        "startTethering",
+                        Int::class.javaPrimitiveType,
+                        Boolean::class.javaPrimitiveType,
+                        cbClass
+                    )
+                    startMethod.invoke(cm, 0, false, null)
+                    success = true
+                } else {
+                    val stopMethod = cm.javaClass.getMethod("stopTethering", Int::class.javaPrimitiveType)
+                    stopMethod.invoke(cm, 0)
+                    success = true
+                }
+            } catch (_: Exception) {}
+        }
+
+        // روش ۳: دستور سیستمی در صورت روت بودن
+        if (!success) {
+            try {
+                val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", if (enable) "cmd wifi start-softap" else "cmd wifi stop-softap"))
+                if (proc.waitFor() == 0) success = true
+            } catch (_: Exception) {}
+        }
+
+        if (success) {
+            val label = if (enable) "هات‌اسپات گوشی اول روشن شد 📶" else "هات‌اسپات گوشی اول خاموش شد ⛔"
+            onHostLog?.invoke(label)
+            sendFeedback(label)
+        } else {
+            val msg = "تغییر خودکار هات‌اسپات در این نسخه اندروید محدود شده است (مجوز WRITE_SETTINGS یا Root بررسی شود)."
+            onHostLog?.invoke(msg)
+            sendFeedback(msg)
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ sendHostStatus() }, 1200L)
+    }
+
     private fun sendHostStatus() {
         val json = JSONObject().apply {
             put("type", "HOST_STATUS")
@@ -410,6 +543,8 @@ class HostBridgeService : Service() {
             put("ip", getLocalIpAddress())
             put("model", Build.MODEL ?: "Host")
             put("sims", getActiveSimsArray())
+            put("dataEnabled", isMobileDataEnabledHost())
+            put("hotspotEnabled", isHotspotEnabledHost())
         }
         sendEncryptedToClients(json.toString())
     }
@@ -436,6 +571,8 @@ class HostBridgeService : Service() {
                 "CMD_DELETE_CALLLOG" -> deleteCallLogCompat(json)
                 "CMD_DELETE_SMS" -> deleteSmsCompat(json)
                 "CMD_FIND_HOST" -> ringHostLoudly()
+                "CMD_SET_MOBILE_DATA" -> toggleHostMobileData(json.optBoolean("enable", true))
+                "CMD_SET_HOTSPOT" -> toggleHostHotspot(json.optBoolean("enable", true))
                 "CMD_USSD_REPLY" -> {
                     val reply = json.optString("reply")
                     if (!UssdAccessibilityService.replyToUssd(reply)) {
@@ -1031,7 +1168,7 @@ class HostBridgeService : Service() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setContentTitle("Samen Pro v8.2 (میزبان فعال)")
+            .setContentTitle("Samen Pro v8.4 (میزبان فعال)")
             .setContentText("IP: ${getLocalIpAddress()} | پورت 8888 | پروکسی 8080")
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .build()

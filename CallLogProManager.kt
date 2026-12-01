@@ -51,6 +51,11 @@ class CallLogProManager(
     private lateinit var callListContainer: LinearLayout
     private lateinit var filterAllBtn: TextView
     private lateinit var filterMissedBtn: TextView
+    private lateinit var historySectionLayout: LinearLayout
+    private lateinit var dialerSectionLayout: LinearLayout
+    private lateinit var subTabHistoryBtn: TextView
+    private lateinit var subTabDialerBtn: TextView
+    private var activeSubTab: Int = 0 // 0=سابقه تماس‌ها, 1=شماره‌گیر
 
     private val colBg = Color.parseColor("#0B1120")
     private val colCard = Color.parseColor("#162036")
@@ -132,6 +137,47 @@ class CallLogProManager(
         topBar.addView(bulkDelBtn)
         topBar.addView(syncBtn)
         root.addView(topBar)
+
+        // Sub-tab Switcher Bar: سابقه تماس‌ها | شماره‌گیر
+        val subTabRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = roundedBg(colCard, 14)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), 0, dp(14), dp(10)) }
+        }
+        subTabHistoryBtn = TextView(context).apply {
+            text = "📋 سابقه تماس‌ها"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchSubTab(0) }
+        }
+        subTabDialerBtn = TextView(context).apply {
+            text = "🔢 شماره‌گیر و USSD"
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchSubTab(1) }
+        }
+        subTabRow.addView(subTabHistoryBtn)
+        subTabRow.addView(subTabDialerBtn)
+        root.addView(subTabRow)
+
+        // Container 1: Dialer & USSD Section (Completely separate from Call Logs!)
+        dialerSectionLayout = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            visibility = View.GONE
+        }
 
         // Quick Dial / USSD Input (Forced LTR so +98 and *140*11# render accurately)
         val dialRow = LinearLayout(context).apply {
@@ -227,7 +273,7 @@ class CallLogProManager(
         dialRow.addView(backspaceBtn)
         dialRow.addView(keypadToggleBtn)
         dialRow.addView(callBtn)
-        root.addView(dialRow)
+        dialerSectionLayout.addView(dialRow)
 
         // Collapsible Glass T9 Numeric Dialpad
         glassDialpadCard = LinearLayout(context).apply {
@@ -325,7 +371,7 @@ class CallLogProManager(
             }
             glassDialpadCard.addView(rowLayout)
         }
-        root.addView(glassDialpadCard)
+        dialerSectionLayout.addView(glassDialpadCard)
 
         // Quick USSD Bar for 1-tap USSD execution
         val ussdScroll = HorizontalScrollView(context).apply {
@@ -360,14 +406,29 @@ class CallLogProManager(
             ussdRow.addView(chip)
         }
         ussdScroll.addView(ussdRow)
-        root.addView(ussdScroll)
+        dialerSectionLayout.addView(ussdScroll)
 
         // T9 Smart Suggestions Container
         t9ResultsContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), 0, dp(14), dp(4))
         }
-        root.addView(t9ResultsContainer)
+        val t9Scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        t9Scroll.addView(t9ResultsContainer)
+        dialerSectionLayout.addView(t9Scroll)
+        root.addView(dialerSectionLayout)
+
+        // Container 2: Call History Section (Clean full-screen list)
+        historySectionLayout = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
 
         // Filter Bar: All / Missed
         val filterRow = LinearLayout(context).apply {
@@ -396,7 +457,7 @@ class CallLogProManager(
         }
         filterRow.addView(filterAllBtn)
         filterRow.addView(filterMissedBtn)
-        root.addView(filterRow)
+        historySectionLayout.addView(filterRow)
         updateFilterUi()
 
         // Scrollable Call Log List
@@ -410,9 +471,36 @@ class CallLogProManager(
             setPadding(dp(12), dp(2), dp(12), dp(20))
         }
         scroll.addView(callListContainer)
-        root.addView(scroll)
+        historySectionLayout.addView(scroll)
+        root.addView(historySectionLayout)
 
+        switchSubTab(0)
         return root
+    }
+
+    fun switchSubTab(index: Int) {
+        activeSubTab = index
+        if (::historySectionLayout.isInitialized && ::dialerSectionLayout.isInitialized) {
+            historySectionLayout.visibility = if (index == 0) View.VISIBLE else View.GONE
+            dialerSectionLayout.visibility = if (index == 1) View.VISIBLE else View.GONE
+        }
+        if (::subTabHistoryBtn.isInitialized && ::subTabDialerBtn.isInitialized) {
+            if (index == 0) {
+                subTabHistoryBtn.background = roundedBg(colCyan, 11)
+                subTabHistoryBtn.setTextColor(Color.BLACK)
+                subTabHistoryBtn.setTypeface(null, Typeface.BOLD)
+                subTabDialerBtn.background = null
+                subTabDialerBtn.setTextColor(colMuted)
+                subTabDialerBtn.setTypeface(null, Typeface.NORMAL)
+            } else {
+                subTabDialerBtn.background = roundedBg(colCyan, 11)
+                subTabDialerBtn.setTextColor(Color.BLACK)
+                subTabDialerBtn.setTypeface(null, Typeface.BOLD)
+                subTabHistoryBtn.background = null
+                subTabHistoryBtn.setTextColor(colMuted)
+                subTabHistoryBtn.setTypeface(null, Typeface.NORMAL)
+            }
+        }
     }
 
     fun onCallLogsReceived(items: List<CallItem>) {

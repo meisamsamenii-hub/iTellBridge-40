@@ -364,7 +364,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۸.۲ تجاری • حالت گوشی اول (سیم‌کارت)" else "نسخه ۸.۲ تجاری • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۸.۴ تجاری • حالت گوشی اول (سیم‌کارت)" else "نسخه ۸.۴ تجاری • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -435,6 +435,22 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "در حال همگام‌سازی کامل...", Toast.LENGTH_SHORT).show()
                 } else {
                     showConnectionPickerDialog()
+                }
+            },
+            onToggleHostData = { enable ->
+                if (!isConnected) {
+                    Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
+                } else {
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_SET_MOBILE_DATA").put("enable", enable).toString())
+                    Toast.makeText(this, if (enable) "درخواست روشن کردن اینترنت گوشی اول ارسال شد..." else "درخواست خاموش کردن اینترنت گوشی اول ارسال شد...", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onToggleHostHotspot = { enable ->
+                if (!isConnected) {
+                    Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
+                } else {
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_SET_HOTSPOT").put("enable", enable).toString())
+                    Toast.makeText(this, if (enable) "درخواست روشن کردن هات‌اسپات گوشی اول ارسال شد..." else "درخواست خاموش کردن هات‌اسپات گوشی اول ارسال شد...", Toast.LENGTH_SHORT).show()
                 }
             },
             onOpenSettingsMenu = {
@@ -921,7 +937,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v8.2 آماده...\n"
+            text = "Samen Pro v8.4 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -1210,10 +1226,13 @@ class MainActivity : AppCompatActivity() {
                         if (slot == 1 && carrier.isNotBlank()) sim2Label = "سیم ۲: ${carrier.take(10)}"
                     }
                 }
+                val dataOn = json.optBoolean("dataEnabled", false)
+                val hotspotOn = json.optBoolean("hotspotEnabled", false)
                 runOnUiThread {
                     updateBadge("● متصل ($bat%)", colGreen)
                     if (::dashboardPro.isInitialized) {
                         dashboardPro.updateConnectionState(true, "متصل", "$model • IP: $ip", op, bat)
+                        dashboardPro.updateHostNetworkState(dataOn, hotspotOn)
                         if (bat in 1..15) dashboardPro.showSelfHealingAlert("شارژ گوشی اول کم است ($bat%)")
                     }
                 }
@@ -1316,7 +1335,12 @@ class MainActivity : AppCompatActivity() {
             }
             "CALL_ACTIVE" -> runOnUiThread { startCallTimer() }
             "CALL_ENDED" -> {
-                runOnUiThread { hideInCallScreen(); updateSmsNavBadge() }
+                ClientBridgeService.stopRingtone()
+                runOnUiThread {
+                    acquireCallAudioFocus()
+                    hideInCallScreen()
+                    updateSmsNavBadge()
+                }
                 sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
             }
             "USSD_RESPONSE" -> {
