@@ -96,8 +96,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inCallNumber: TextView
     private lateinit var inCallStatus: TextView
     private lateinit var btnInCallAnswer: TextView
+    private lateinit var btnInCallRejectSms: TextView
     private lateinit var btnInCallMute: TextView
+    private lateinit var btnInCallEarpiece: TextView
     private lateinit var btnInCallSpeaker: TextView
+    private lateinit var btnInCallBluetooth: TextView
+    private lateinit var inCallQualityTv: TextView
+    private lateinit var inCallDuplexTv: TextView
+    private var selectedAudioRoute: Int = CallAudioRouter.ROUTE_BLUETOOTH
 
     // تب‌ها
     private lateinit var tabDashboard: View
@@ -212,6 +218,16 @@ class MainActivity : AppCompatActivity() {
         HostBridgeService.onHostLog = { msg -> appendLog(msg) }
         bindClientServiceCallbacks()
         startAutoDiscovery()
+        if (deviceRole == RoleOnboardingManager.ROLE_CLIENT && !ClientBridgeService.isRunning) {
+            val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            val savedIp = prefs.getString("host_ip", "") ?: ""
+            val savedBt = prefs.getString("bt_mac", "") ?: ""
+            if (savedIp.isNotBlank()) {
+                connectToHost(savedIp)
+            } else if (savedBt.isNotBlank()) {
+                connectToHostBluetooth(savedBt, "Host")
+            }
+        }
         handleIncomingCallIntent(intent)
     }
 
@@ -254,7 +270,7 @@ class MainActivity : AppCompatActivity() {
             intent.removeExtra("EXTRA_DIRECT_DIAL_NUMBER")
             showInCallScreen(directDial, isIncoming = false)
             if (!bluetoothHeadsetMode) {
-                sendEncryptedToHost(JSONObject().put("type", "CMD_START_AUDIO").toString())
+                sendStartAudioCommandToHost()
                 startLocalAudioBridge()
             }
             return
@@ -264,6 +280,17 @@ class MainActivity : AppCompatActivity() {
             applyLockScreenFlags()
             showInCallScreen(number, isIncoming = true)
             intent.removeExtra(ClientBridgeService.EXTRA_INCOMING_CALL_NUMBER)
+            return
+        }
+        val openTab = intent?.getIntExtra("OPEN_TAB_INDEX", -1) ?: -1
+        if (openTab in 0..4) {
+            intent?.removeExtra("OPEN_TAB_INDEX")
+            switchTab(openTab)
+            val senderPhone = intent?.getStringExtra("OPEN_SMS_SENDER") ?: ""
+            if (openTab == 2 && senderPhone.isNotBlank() && ::smsUiManager.isInitialized) {
+                intent?.removeExtra("OPEN_SMS_SENDER")
+                smsUiManager.openConversation(senderPhone)
+            }
         }
     }
 
@@ -364,7 +391,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۸.۴ تجاری • حالت گوشی اول (سیم‌کارت)" else "نسخه ۸.۴ تجاری • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۹.۵ تجاری (نهایی) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۹.۵ تجاری (نهایی) • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -412,31 +439,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             },
-            onFindHost = {
-                if (!isConnected) {
-                    Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
-                } else {
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_FIND_HOST").toString())
-                    Toast.makeText(this, "زنگ هشدار گوشی اول فعال شد", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onToggleAudioMode = {
-                bluetoothHeadsetMode = !bluetoothHeadsetMode
-                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
-                    .putBoolean("bt_headset_mode", bluetoothHeadsetMode).apply()
-                val label = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوثی فعال شد" else "🔊 حالت انتقال مستقیم صدا روی شبکه فعال شد"
-                Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
-            },
-            onSyncAll = {
-                if (isConnected) {
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
-                    Toast.makeText(this, "در حال همگام‌سازی کامل...", Toast.LENGTH_SHORT).show()
-                } else {
-                    showConnectionPickerDialog()
-                }
-            },
             onToggleHostData = { enable ->
                 if (!isConnected) {
                     Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
@@ -464,6 +466,10 @@ class MainActivity : AppCompatActivity() {
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
         val items = mutableListOf<String>()
         if (!isHost) {
+            val audioModeLabel = if (bluetoothHeadsetMode) "🎧 حالت صدا: هندزفری بلوتوث (تغییر به بدون هندزفری)" else "🔊 حالت صدا: مستقیم روی شبکه (تغییر به هندزفری)"
+            items.add(audioModeLabel)
+            items.add("🔔 پیدا کردن گوشی اول (زنگ هشدار)")
+            items.add("🔄 همگام‌سازی کامل پیامک‌ها و تماس‌ها")
             items.add("📷 اسکن QR / وارد کردن کد اتصال سریع")
             items.add("📶 اتصال از طریق وای‌فای / بلوتوث / IP دستی")
             items.add("📱 انتخاب سیم‌کارت پیش‌فرض ($sim1Label / $sim2Label)")
@@ -489,6 +495,31 @@ class MainActivity : AppCompatActivity() {
             .setItems(items.toTypedArray()) { _, which ->
                 val chosen = items[which]
                 when {
+                    chosen.contains("حالت صدا:") -> {
+                        bluetoothHeadsetMode = !bluetoothHeadsetMode
+                        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                            .putBoolean("bt_headset_mode", bluetoothHeadsetMode).apply()
+                        val label = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوثی فعال شد" else "🔊 حالت مکالمه مستقیم روی شبکه فعال شد"
+                        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+                    }
+                    chosen.contains("پیدا کردن گوشی اول") -> {
+                        if (isConnected) {
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_FIND_HOST").toString())
+                            Toast.makeText(this, "زنگ هشدار گوشی اول فعال شد 🔔", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    chosen.contains("همگام‌سازی کامل") -> {
+                        if (isConnected) {
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+                            Toast.makeText(this, "در حال همگام‌سازی کامل پیامک‌ها و تماس‌ها...", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showConnectionPickerDialog()
+                        }
+                    }
                     chosen.contains("نمایش کد QR") -> QuickPairQrManager.showHostQrDialog(this)
                     chosen.contains("اسکن QR") -> QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
                         if (ip.isNotBlank()) connectToHost(ip)
@@ -937,7 +968,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v8.4 آماده...\n"
+            text = "Samen Pro v9.5 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -953,62 +984,129 @@ class MainActivity : AppCompatActivity() {
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#0B132B"))
-            setPadding(dp(24), dp(56), dp(24), dp(40))
+            setBackgroundColor(Color.parseColor("#080E1E"))
+            setPadding(dp(20), dp(42), dp(20), dp(32))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             isClickable = true
             isFocusable = true
         }
+
+        // Top Connection & Duplex Voice Quality Pill Bar
+        val topStatusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = roundedBg(Color.parseColor("#131E36"), 16)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(20) }
+        }
+        inCallQualityTv = TextView(this).apply {
+            text = "📶 اتصال J2: آماده"
+            textSize = 11.5f
+            setTextColor(colGreen)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        inCallDuplexTv = TextView(this).apply {
+            text = "🎧 حالت هندزفری بلوتوث"
+            textSize = 11.5f
+            setTextColor(colAccent)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.END
+        }
+        topStatusRow.addView(inCallQualityTv)
+        topStatusRow.addView(inCallDuplexTv)
+        overlay.addView(topStatusRow)
+
         inCallAvatar = TextView(this).apply {
-            text = "📞"; textSize = 36f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-            background = roundedBg(colCardLight, 60)
-            layoutParams = LinearLayout.LayoutParams(dp(100), dp(100))
+            text = "📞"; textSize = 34f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+            background = roundedBg(colCardLight, 50)
+            layoutParams = LinearLayout.LayoutParams(dp(88), dp(88))
         }
         overlay.addView(inCallAvatar)
 
         inCallName = TextView(this).apply {
-            text = "مخاطب ناشناس"; textSize = 26f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(20), 0, dp(6))
+            text = "مخاطب ناشناس"; textSize = 24f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(14), 0, dp(4))
         }
         overlay.addView(inCallName)
 
         inCallNumber = TextView(this).apply {
-            text = ""; textSize = 16f; setTextColor(colSubText); textDirection = View.TEXT_DIRECTION_LTR
+            text = ""; textSize = 15f; setTextColor(colSubText); textDirection = View.TEXT_DIRECTION_LTR
         }
         overlay.addView(inCallNumber)
 
         inCallStatus = TextView(this).apply {
             text = "تماس ورودی از گوشی اول..."; textSize = 15f; setTextColor(colAccent)
-            setPadding(0, dp(14), 0, dp(32))
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(22))
         }
         overlay.addView(inCallStatus)
 
-        val midRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(36))
+        // 3-Way Audio Output Selector: بلندگوی مکالمه | بلندگوی داخلی | بلوتوث
+        val routeLabel = TextView(this).apply {
+            text = "مسیر خروجی صدا:"
+            textSize = 12f
+            setTextColor(colSubText)
+            setPadding(0, 0, 0, dp(8))
         }
-        btnInCallMute = circleActionBtn("میوت", colCard) {
+        overlay.addView(routeLabel)
+
+        val routeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(18) }
+        }
+        btnInCallEarpiece = TextView(this).apply {
+            text = "📱 بلندگوی مکالمه"
+            textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(8), dp(11), dp(8), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+            setOnClickListener { applyInCallAudioRoute(CallAudioRouter.ROUTE_EARPIECE) }
+        }
+        btnInCallSpeaker = TextView(this).apply {
+            text = "🔊 بلندگوی داخلی"
+            textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(8), dp(11), dp(8), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+            setOnClickListener { applyInCallAudioRoute(CallAudioRouter.ROUTE_SPEAKER) }
+        }
+        btnInCallBluetooth = TextView(this).apply {
+            text = "🎧 بلوتوث"
+            textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(8), dp(11), dp(8), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+            setOnClickListener { applyInCallAudioRoute(CallAudioRouter.ROUTE_BLUETOOTH) }
+        }
+        routeRow.addView(btnInCallEarpiece)
+        routeRow.addView(btnInCallSpeaker)
+        routeRow.addView(btnInCallBluetooth)
+        overlay.addView(routeRow)
+
+        // Microphone Mute & Live Wi-Fi Voice Sync Row
+        val midRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(20))
+        }
+        btnInCallMute = circleActionBtn("🎙️ میکروفون", colCard) {
             isMicMuted = !isMicMuted
             callAudioRouter?.isMuted = isMicMuted
-            btnInCallMute.background = roundedBg(if (isMicMuted) colAmber else colCard, 40)
-            btnInCallMute.text = if (isMicMuted) "میوت ✓" else "میوت"
+            btnInCallMute.background = roundedBg(if (isMicMuted) colRed else colCard, 40)
+            btnInCallMute.text = if (isMicMuted) "🔇 بی‌صدا" else "🎙️ میکروفون"
         }
-        btnInCallSpeaker = circleActionBtn("اسپیکر", colCard) {
-            isSpeakerOn = !isSpeakerOn
-            callAudioRouter?.setSpeaker(isSpeakerOn)
-            btnInCallSpeaker.background = roundedBg(if (isSpeakerOn) colAccent else colCard, 40)
-            btnInCallSpeaker.text = if (isSpeakerOn) "اسپیکر ✓" else "اسپیکر"
-        }
-        val btnAudioSync = circleActionBtn("صدای زنده", colPurple) {
+        val btnAudioSync = circleActionBtn("🔄 صدای شبکه", colPurple) {
             if (callAudioRouter == null) {
-                sendEncryptedToHost(JSONObject().put("type", "CMD_START_AUDIO").toString())
+                sendStartAudioCommandToHost()
                 startLocalAudioBridge()
+                Toast.makeText(this, "صدای مکالمه روی وای‌فای فعال شد", Toast.LENGTH_SHORT).show()
             } else {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
                 stopLocalAudioBridge()
+                Toast.makeText(this, "صدای شبکه متوقف شد", Toast.LENGTH_SHORT).show()
             }
         }
         midRow.addView(btnInCallMute)
-        midRow.addView(btnInCallSpeaker)
         midRow.addView(btnAudioSync)
         overlay.addView(midRow)
 
@@ -1016,24 +1114,25 @@ class MainActivity : AppCompatActivity() {
 
         val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         btnInCallAnswer = TextView(this).apply {
-            text = "پاسخ"; textSize = 17f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+            text = "📞 پاسخ"; textSize = 16f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
             background = roundedBg(colGreen, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(105), dp(64)).apply { setMargins(dp(6), 0, dp(6), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(105), dp(62)).apply { setMargins(dp(5), 0, dp(5), 0) }
             setOnClickListener {
                 ClientBridgeService.stopRingtone()
                 sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
                 if (!bluetoothHeadsetMode) {
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_START_AUDIO").toString())
+                    sendStartAudioCommandToHost()
                     startLocalAudioBridge()
                 }
                 startCallTimer()
                 btnInCallAnswer.visibility = View.GONE
+                btnInCallRejectSms.visibility = View.GONE
             }
         }
         val btnEnd = TextView(this).apply {
-            text = "قطع تماس"; textSize = 17f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+            text = "📵 پایان تماس"; textSize = 16f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
             background = roundedBg(colRed, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(105), dp(64)).apply { setMargins(dp(6), 0, dp(6), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(120), dp(62)).apply { setMargins(dp(5), 0, dp(5), 0) }
             setOnClickListener {
                 ClientBridgeService.stopRingtone()
                 sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
@@ -1041,26 +1140,55 @@ class MainActivity : AppCompatActivity() {
                 hideInCallScreen()
             }
         }
-        val btnRejectWithSms = TextView(this).apply {
-            text = "💬 رد + پیامک"
-            textSize = 13.5f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+        btnInCallRejectSms = TextView(this).apply {
+            text = "💬 رد+پیامک"; textSize = 14f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
             background = roundedBg(colAmber, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(115), dp(64)).apply { setMargins(dp(8), 0, dp(8), 0) }
+            layoutParams = LinearLayout.LayoutParams(dp(105), dp(62)).apply { setMargins(dp(5), 0, dp(5), 0) }
             setOnClickListener {
-                val targetNum = inCallNumber.text.toString().replace(Regex("[^0-9+]"), "")
+                val targetNum = inCallNumber.text.toString().replace("⁦", "").replace("⁩", "").replace("‎", "").trim()
                 ClientBridgeService.stopRingtone()
                 sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
                 hideInCallScreen()
-                if (targetNum.isNotBlank()) {
-                    showQuickRejectSmsDialog(targetNum)
-                }
+                if (targetNum.isNotBlank()) showQuickRejectSmsDialog(targetNum)
             }
         }
         bottomRow.addView(btnInCallAnswer)
-        bottomRow.addView(btnRejectWithSms)
         bottomRow.addView(btnEnd)
+        bottomRow.addView(btnInCallRejectSms)
         overlay.addView(bottomRow)
+
+        applyInCallAudioRoute(CallAudioRouter.ROUTE_BLUETOOTH)
         return overlay
+    }
+
+    private fun applyInCallAudioRoute(route: Int) {
+        selectedAudioRoute = route
+        isSpeakerOn = (route == CallAudioRouter.ROUTE_SPEAKER)
+        callAudioRouter?.setAudioRoute(route)
+        if (::btnInCallEarpiece.isInitialized && ::btnInCallSpeaker.isInitialized && ::btnInCallBluetooth.isInitialized) {
+            val activeBg = roundedBg(colAccent, 14)
+            val inactiveBg = roundedBg(colCard, 14)
+            btnInCallEarpiece.background = if (route == CallAudioRouter.ROUTE_EARPIECE) activeBg else inactiveBg
+            btnInCallEarpiece.setTextColor(if (route == CallAudioRouter.ROUTE_EARPIECE) Color.BLACK else Color.WHITE)
+            btnInCallEarpiece.setTypeface(null, if (route == CallAudioRouter.ROUTE_EARPIECE) Typeface.BOLD else Typeface.NORMAL)
+
+            btnInCallSpeaker.background = if (route == CallAudioRouter.ROUTE_SPEAKER) activeBg else inactiveBg
+            btnInCallSpeaker.setTextColor(if (route == CallAudioRouter.ROUTE_SPEAKER) Color.BLACK else Color.WHITE)
+            btnInCallSpeaker.setTypeface(null, if (route == CallAudioRouter.ROUTE_SPEAKER) Typeface.BOLD else Typeface.NORMAL)
+
+            btnInCallBluetooth.background = if (route == CallAudioRouter.ROUTE_BLUETOOTH) activeBg else inactiveBg
+            btnInCallBluetooth.setTextColor(if (route == CallAudioRouter.ROUTE_BLUETOOTH) Color.BLACK else Color.WHITE)
+            btnInCallBluetooth.setTypeface(null, if (route == CallAudioRouter.ROUTE_BLUETOOTH) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    private fun sendStartAudioCommandToHost() {
+        val payload = JSONObject()
+            .put("type", "CMD_START_AUDIO")
+            .put("ip", HostBridgeService.getLocalIpAddress())
+            .toString()
+        sendEncryptedToHost(payload)
     }
 
     private fun acquireCallAudioFocus() {
@@ -1101,12 +1229,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun showInCallScreen(number: String, isIncoming: Boolean) {
         acquireCallAudioFocus()
+        isMicMuted = false
+        if (::btnInCallMute.isInitialized) {
+            btnInCallMute.background = roundedBg(colCard, 40)
+            btnInCallMute.text = "🎙️ میکروفون"
+        }
         val resolved = contactsManager.resolveName(number)
         inCallName.text = if (resolved == number) "\u2066\u200E$number\u2069" else resolved
         inCallNumber.text = "\u2066\u200E$number\u2069"
         inCallAvatar.text = if (resolved.isNotEmpty() && resolved != number) resolved.take(1) else "📞"
         inCallStatus.text = if (isIncoming) "تماس ورودی از گوشی اول..." else "در حال شماره‌گیری..."
         btnInCallAnswer.visibility = if (isIncoming) View.VISIBLE else View.GONE
+        btnInCallRejectSms.visibility = if (isIncoming) View.VISIBLE else View.GONE
+        if (::inCallQualityTv.isInitialized) inCallQualityTv.text = "📶 اتصال J2: برقرار"
+        if (::inCallDuplexTv.isInitialized) {
+            inCallDuplexTv.text = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوث" else "🎙️ صدای دوطرفه وای‌فای"
+        }
+        applyInCallAudioRoute(if (bluetoothHeadsetMode) CallAudioRouter.ROUTE_BLUETOOTH else CallAudioRouter.ROUTE_EARPIECE)
         inCallOverlay.visibility = View.VISIBLE
         if (!isIncoming) startCallTimer()
     }
@@ -1333,7 +1472,14 @@ class MainActivity : AppCompatActivity() {
                 val number = json.optString("number")
                 runOnUiThread { applyLockScreenFlags(); showInCallScreen(number, isIncoming = true) }
             }
-            "CALL_ACTIVE" -> runOnUiThread { startCallTimer() }
+            "CALL_ACTIVE" -> runOnUiThread {
+                startCallTimer()
+                if (::btnInCallRejectSms.isInitialized) btnInCallRejectSms.visibility = View.GONE
+                if (!bluetoothHeadsetMode && callAudioRouter == null) {
+                    sendStartAudioCommandToHost()
+                    startLocalAudioBridge()
+                }
+            }
             "CALL_ENDED" -> {
                 ClientBridgeService.stopRingtone()
                 runOnUiThread {
@@ -1612,7 +1758,7 @@ class MainActivity : AppCompatActivity() {
         if (!isUssd) {
             showInCallScreen(number, isIncoming = false)
             if (!bluetoothHeadsetMode) {
-                sendEncryptedToHost(JSONObject().put("type", "CMD_START_AUDIO").toString())
+                sendStartAudioCommandToHost()
                 startLocalAudioBridge()
             }
         } else {
@@ -1622,9 +1768,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLocalAudioBridge() {
-        if (connectedHostIp.isBlank()) return
+        val targetIp = connectedHostIp.removePrefix("BT:").trim().ifBlank { "192.168.43.1" }
         callAudioRouter?.stopCallBridge()
-        callAudioRouter = CallAudioRouter(this, connectedHostIp, isHostMode = false).also { it.startCallBridge() }
+        isMicMuted = false
+        if (::btnInCallMute.isInitialized) {
+            btnInCallMute.background = roundedBg(colCard, 40)
+            btnInCallMute.text = "🎙️ میکروفون"
+        }
+        callAudioRouter = CallAudioRouter(
+            context = this,
+            initialRemoteIp = targetIp,
+            isHostMode = false,
+            onStatsUpdated = { rttMs, lossPct, rxPkts, txPkts ->
+                runOnUiThread {
+                    if (::inCallQualityTv.isInitialized && ::inCallDuplexTv.isInitialized) {
+                        val qLabel = when {
+                            lossPct <= 2 && rttMs <= 45 -> "عالی (${rttMs}ms)"
+                            lossPct <= 8 -> "متوسط (${rttMs}ms)"
+                            else -> "ضعیف (${lossPct}% افت)"
+                        }
+                        inCallQualityTv.text = "📶 اتصال J2: $qLabel"
+                        inCallQualityTv.setTextColor(if (lossPct <= 5) colGreen else colAmber)
+
+                        val duplexActive = rxPkts > 0 && txPkts > 0
+                        inCallDuplexTv.text = if (duplexActive) "🎙️ صدای دوطرفه: فعال ✅" else "🎙️ در انتظار جریان صوت..."
+                        inCallDuplexTv.setTextColor(if (duplexActive) colAccent else colAmber)
+                    }
+                }
+            }
+        ).also {
+            it.startCallBridge()
+            it.setAudioRoute(selectedAudioRoute)
+        }
     }
 
     private fun stopLocalAudioBridge() {
@@ -1767,5 +1942,28 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) perms.add(Manifest.permission.POST_NOTIFICATIONS)
         val needed = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (needed.isNotEmpty()) ActivityCompat.requestPermissions(this, needed.toTypedArray(), 300)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !android.provider.Settings.canDrawOverlays(this)) {
+            val askedOverlay = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("asked_overlay_perm", false)
+            if (!askedOverlay) {
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putBoolean("asked_overlay_perm", true).apply()
+                try {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("مجوز نمایش تماس روی صفحه")
+                        .setMessage("برای اینکه هنگام زنگ خوردن گوشی اول، صفحه تماس بلافاصله روی گوشی دوم باز شود، گزینه «نمایش روی سایر برنامه‌ها» (Appear on top) را برای Samen Pro روشن کنید.")
+                        .setPositiveButton("فعال‌سازی") { _, _ ->
+                            try {
+                                val intent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    android.net.Uri.parse("package:$packageName")
+                                )
+                                startActivity(intent)
+                            } catch (_: Exception) {}
+                        }
+                        .setNegativeButton("بعداً", null)
+                        .show()
+                } catch (_: Exception) {}
+            }
+        }
     }
 }

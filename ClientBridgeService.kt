@@ -33,6 +33,7 @@ class ClientBridgeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var ringtonePlayer: MediaPlayer? = null
     private var callVibrator: Vibrator? = null
+    private var serviceAudioFocusReq: android.media.AudioFocusRequest? = null
     @Volatile private var hasPendingIncomingCall = false
     @Volatile private var pendingIncomingNumber = ""
     private var wifiLock: WifiManager.WifiLock? = null
@@ -99,6 +100,9 @@ class ClientBridgeService : Service() {
             val missedCalls = getMissedCallsCount(context)
             if (unreadSms <= 0) {
                 nm.cancel(201)
+                for (id in 2000..2705) {
+                    try { nm.cancel(id) } catch (_: Exception) {}
+                }
             }
             if (missedCalls <= 0) {
                 nm.cancel(302)
@@ -375,8 +379,45 @@ class ClientBridgeService : Service() {
         return didConnect
     }
 
+    private fun acquireRingAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener {}
+                    .build()
+                serviceAudioFocusReq = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_RING, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseRingAudioFocusDelayed() {
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    serviceAudioFocusReq?.let { am.abandonAudioFocusRequest(it) }
+                    serviceAudioFocusReq = null
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.abandonAudioFocus(null)
+                }
+            } catch (_: Exception) {}
+        }, 2000L)
+    }
+
     private fun startRingtoneInternal() {
         stopRingtoneInternal()
+        acquireRingAudioFocus()
         try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -445,6 +486,7 @@ class ClientBridgeService : Service() {
             }
             "CALL_ENDED" -> {
                 stopRingtoneInternal()
+                releaseRingAudioFocusDelayed()
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.cancel(301)
                 if (hasPendingIncomingCall) {
@@ -453,7 +495,7 @@ class ClientBridgeService : Service() {
                     val newMissed = missedPrefs.getInt("count", 0) + 1
                     missedPrefs.edit().putInt("count", newMissed).apply()
                     val name = cm.resolveName(pendingIncomingNumber)
-                    showSimpleAlert(302, "تماس از دست رفته ($newMissed)", "$name ($pendingIncomingNumber)", "call_channel", null, newMissed)
+                    showSimpleAlert(302, "تماس از دست رفته ($newMissed)", "$name ($pendingIncomingNumber)", "call_channel_v2", null, newMissed, targetTab = 1)
                 }
             }
             "NEW_SMS" -> {
@@ -469,7 +511,8 @@ class ClientBridgeService : Service() {
                 if (!otp.isNullOrBlank()) {
                     OtpCopyReceiver.copyToClipboard(this, otp, showToast = true)
                 }
-                showSimpleAlert(201, "پیامک از $name", body, "sms_channel", otp, totalUnread)
+                val notifId = 2000 + ((System.currentTimeMillis() % 700).toInt())
+                showSimpleAlert(notifId, "پیامک از $name", body, "sms_channel_v2", otp, totalUnread, targetTab = 2, senderPhone = sender)
             }
             "LOW_BATTERY" -> {
                 val bat = json.optInt("battery", 15)
@@ -503,13 +546,15 @@ class ClientBridgeService : Service() {
         }
         val fullScreenPi = PendingIntent.getActivity(this, 3010, fullScreenIntent, piFlags)
 
-        val notif = NotificationCompat.Builder(this, "call_channel")
+        val notif = NotificationCompat.Builder(this, "call_channel_v2")
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
-            .setContentTitle("تماس ورودی: $displayName")
+            .setContentTitle("📞 تماس ورودی: $displayName")
             .setContentText(number)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVibrate(longArrayOf(0, 800, 500, 800))
             .setOngoing(true)
             .setAutoCancel(true)
             .setFullScreenIntent(fullScreenPi, true)
@@ -525,9 +570,20 @@ class ClientBridgeService : Service() {
         }
     }
 
-    private fun showSimpleAlert(id: Int, title: String, content: String, channelId: String, otpCode: String?, badgeCount: Int = 1) {
+    private fun showSimpleAlert(
+        id: Int,
+        title: String,
+        content: String,
+        channelId: String,
+        otpCode: String?,
+        badgeCount: Int = 1,
+        targetTab: Int = 0,
+        senderPhone: String = ""
+    ) {
         val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("OPEN_TAB_INDEX", targetTab)
+            if (senderPhone.isNotBlank()) putExtra("OPEN_SMS_SENDER", senderPhone)
         }
         val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -542,7 +598,11 @@ class ClientBridgeService : Service() {
             .setContentText(content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVibrate(longArrayOf(0, 350, 200, 350))
+            .setOnlyAlertOnce(false)
             .setContentIntent(openPi)
             .setNumber(badgeCount)
             .setAutoCancel(true)
@@ -577,8 +637,24 @@ class ClientBridgeService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel("client_service_channel", "اتصال پایدار کلاینت", NotificationManager.IMPORTANCE_LOW))
-            nm.createNotificationChannel(NotificationChannel("call_channel", "تماس ورودی", NotificationManager.IMPORTANCE_HIGH))
-            nm.createNotificationChannel(NotificationChannel("sms_channel", "پیامک جدید", NotificationManager.IMPORTANCE_HIGH))
+
+            val callCh = NotificationChannel("call_channel_v2", "تماس‌های ورودی فوری", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "اعلان تمام‌صفحه و زنگ تماس ورودی از گوشی اول"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 800, 500, 800)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setBypassDnd(true)
+            }
+            nm.createNotificationChannel(callCh)
+
+            val smsCh = NotificationChannel("sms_channel_v2", "پیامک‌ها و رمزهای پویا", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "نمایش فوری پیامک‌های دریافتی و کپی خودکار رمز پویا"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 350, 200, 350)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(smsCh)
+
             nm.createNotificationChannel(NotificationChannel("alert_channel", "هشدارهای سیستم", NotificationManager.IMPORTANCE_HIGH))
         }
     }

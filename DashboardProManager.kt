@@ -23,9 +23,6 @@ class DashboardProManager(
     private val context: Context,
     private val isHostRole: Boolean,
     private val onToggleService: () -> Unit,
-    private val onFindHost: () -> Unit,
-    private val onToggleAudioMode: () -> Unit,
-    private val onSyncAll: () -> Unit,
     private val onToggleHostData: (Boolean) -> Unit = {},
     private val onToggleHostHotspot: (Boolean) -> Unit = {},
     private val onOpenSettingsMenu: () -> Unit
@@ -180,20 +177,8 @@ class DashboardProManager(
         hero.addView(mainActionBtn)
         root.addView(hero)
 
-        // 2. Daily Quick Actions (Only 3 clean tiles for Client)
+        // 2. Clean Remote Host Network Controls on Home Screen (Actions moved to Settings ⚙️)
         if (!isHostRole) {
-            val actionsRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(14) }
-            }
-            actionsRow.addView(quickTile("🔔", "پیدا کردن گوشی", colAmber, onFindHost))
-            actionsRow.addView(quickTile("🎙️", "حالت صدا", colCyan, onToggleAudioMode))
-            actionsRow.addView(quickTile("🔄", "همگام‌سازی", colEmerald, onSyncAll))
-            root.addView(actionsRow)
-
             // Remote Host Network Controls (Mobile Data & Wi-Fi Hotspot)
             val netRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
