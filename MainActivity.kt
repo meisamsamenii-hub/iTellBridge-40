@@ -289,7 +289,7 @@ class MainActivity : AppCompatActivity() {
             val senderPhone = intent?.getStringExtra("OPEN_SMS_SENDER") ?: ""
             if (openTab == 2 && senderPhone.isNotBlank() && ::smsUiManager.isInitialized) {
                 intent?.removeExtra("OPEN_SMS_SENDER")
-                smsUiManager.openConversation(senderPhone)
+                smsUiManager.openChatWith(senderPhone)
             }
         }
     }
