@@ -14,14 +14,14 @@ import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.util.TreeMap
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
- * Samen Pro v9.0 - Full-Duplex Low-Latency Wi-Fi Hotspot Voice Engine
- * - RTP-Lite 12-byte header (SeqNum + Timestamp) over UDP port 50005
- * - Adaptive Jitter Buffer (30ms-80ms) to eliminate Wi-Fi Hotspot packet jitter
- * - Dynamic Peer Endpoint Learning (works seamlessly even if client IP changes)
- * - 3-Way Output Routing on S26 Ultra: Earpiece (0), Speaker (1), Bluetooth (2)
- * - Hardware AEC + NoiseSuppressor + AGC + Wi-Fi High-Perf Lock
+ * Samen Pro v9.6 - Privacy-First Low-Echo Wi-Fi Hotspot Voice Engine
+ * - Host (J2) speaker locked to minimum audible level (level 1) so bystanders cannot hear caller
+ * - Host uplink applies clean digital voice gain (+2.4x with soft limiter) so S26 hears clearly
+ * - Acoustic Echo Ducking + Noise Gate suppresses feedback loop between J2 speaker and mic
+ * - Client (S26 Ultra) defaults to Earpiece (بلندگوی مکالمه بالای صفحه)
  */
 class CallAudioRouter(
     private val context: Context,
@@ -51,6 +51,10 @@ class CallAudioRouter(
     @Volatile private var rxPacketsCount: Long = 0L
     @Volatile private var lostPacketsCount: Long = 0L
     @Volatile private var lastRttMs: Int = 18
+
+    // Echo suppression state: tracks when downlink speech was just played
+    @Volatile private var lastDownlinkSpeechMs: Long = 0L
+    @Volatile private var downlinkEnergyRms: Int = 0
 
     private var sharedSocket: DatagramSocket? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -84,21 +88,20 @@ class CallAudioRouter(
             setAudioRoute(if (!hasRoot) ROUTE_SPEAKER else ROUTE_EARPIECE)
             if (!hasRoot) {
                 try {
-                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
                     prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-                    val optimalVol = (maxVol * 0.72f).toInt().coerceAtLeast(1)
-                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, optimalVol, 0)
+                    // حداقل صدای ممکن (سطح 1) روی گوشی اول تا اطرافیان متوجه صدای مکالمه نشوند
+                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 1, 0)
                 } catch (_: Exception) {}
             }
         } else {
-            // گوشی دوم (S26 Ultra): پیش‌فرض بلندگوی مکالمه بالای صفحه (Earpiece) بدون نیاز به هندزفری
+            // گوشی دوم (S26 Ultra): پیش‌فرض بلندگوی مکالمه بالای صفحه (Earpiece)
             setAudioRoute(ROUTE_EARPIECE)
         }
 
         try {
             sharedSocket = DatagramSocket(null).apply {
                 reuseAddress = true
-                trafficClass = 0xB8 // DSCP EF (Expedited Forwarding)
+                trafficClass = 0xB8
                 bind(InetSocketAddress(udpPort))
                 soTimeout = 1000
             }
@@ -114,7 +117,7 @@ class CallAudioRouter(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION
         }
 
-        startUplink(audioSource)
+        startUplink(audioSource, hasRoot)
         startDownlinkWithJitterBuffer()
         startStatsMonitor()
     }
@@ -170,7 +173,57 @@ class CallAudioRouter(
         setAudioRoute(if (enabled) ROUTE_SPEAKER else ROUTE_EARPIECE)
     }
 
-    private fun startUplink(audioSource: Int) = thread(name = "SamenVoiceTx", priority = Thread.MAX_PRIORITY) {
+    private fun processPcmForEchoAndGain(pcm: ByteArray, len: Int, boostGain: Float) {
+        val now = System.currentTimeMillis()
+        val timeSinceDownlink = now - lastDownlinkSpeechMs
+        // اگر همین الان صدای طرف مقابل در حال پخش است، اکو را تضعیف کن (Echo Ducking)
+        val echoDuckFactor = when {
+            !isHostMode && timeSinceDownlink < 140L && downlinkEnergyRms > 450 -> 0.18f
+            isHostMode && timeSinceDownlink < 120L && downlinkEnergyRms > 550 -> 0.35f
+            else -> 1.0f
+        }
+        val effectiveGain = boostGain * echoDuckFactor
+
+        var i = 0
+        while (i + 1 < len) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            var sample = (hi shl 8) or lo
+
+            // حذف نویز ریز پس‌زمینه (Noise Gate)
+            if (abs(sample) < 110) {
+                sample = 0
+            } else {
+                var scaled = (sample * effectiveGain).toInt()
+                // محدودکننده نرم (Soft Limiter) برای جلوگیری از خش‌خش
+                if (scaled > 28000) scaled = 28000 + ((scaled - 28000) / 4)
+                if (scaled < -28000) scaled = -28000 + ((scaled + 28000) / 4)
+                sample = scaled.coerceIn(-32767, 32767)
+            }
+
+            pcm[i] = (sample and 0xFF).toByte()
+            pcm[i + 1] = ((sample shr 8) and 0xFF).toByte()
+            i += 2
+        }
+    }
+
+    private fun computeFrameRms(pcm: ByteArray, offset: Int, len: Int): Int {
+        var sumSq = 0L
+        var count = 0
+        var i = offset
+        while (i + 1 < offset + len) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toLong()
+            sumSq += sample * sample
+            count++
+            i += 2
+        }
+        if (count == 0) return 0
+        return kotlin.math.sqrt((sumSq / count).toDouble()).toInt()
+    }
+
+    private fun startUplink(audioSource: Int, hasRoot: Boolean) = thread(name = "SamenVoiceTx", priority = Thread.MAX_PRIORITY) {
         var recorder: AudioRecord? = null
         var aec: AcousticEchoCanceler? = null
         var ns: NoiseSuppressor? = null
@@ -200,6 +253,9 @@ class CallAudioRouter(
             val headerWrapper = ByteBuffer.wrap(packetBuf)
             var seqNum = 0
 
+            // تقویت دیجیتال صدای دریافتی از اسپیکر کم‌صدای J2 تا در S26 کاملاً رسا شنیده شود
+            val uplinkGain = if (isHostMode && !hasRoot) 2.35f else 1.05f
+
             recorder.startRecording()
 
             while (isStreaming) {
@@ -219,6 +275,7 @@ class CallAudioRouter(
                 if (isMuted) {
                     java.util.Arrays.fill(packetBuf, HEADER_BYTES, HEADER_BYTES + FRAME_BYTES, 0.toByte())
                 } else {
+                    processPcmForEchoAndGain(pcmFrame, FRAME_BYTES, uplinkGain)
                     System.arraycopy(pcmFrame, 0, packetBuf, HEADER_BYTES, FRAME_BYTES)
                 }
 
@@ -299,6 +356,12 @@ class CallAudioRouter(
 
                         val payload = ByteArray(FRAME_BYTES)
                         System.arraycopy(packet.data, HEADER_BYTES, payload, 0, FRAME_BYTES)
+
+                        val rms = computeFrameRms(payload, 0, FRAME_BYTES)
+                        downlinkEnergyRms = rms
+                        if (rms > 350) {
+                            lastDownlinkSpeechMs = now
+                        }
 
                         if (nextExpectedSeq == -1) {
                             nextExpectedSeq = seq

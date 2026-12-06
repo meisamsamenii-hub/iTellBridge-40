@@ -63,7 +63,7 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile private var isConnected = false
     @Volatile private var userManuallyDisconnected = false
-    private var bluetoothHeadsetMode = true
+    private var bluetoothHeadsetMode = false
     private var connectedHostIp = ""
     private var callAudioRouter: CallAudioRouter? = null
     private var callAudioFocusReq: android.media.AudioFocusRequest? = null
@@ -103,7 +103,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnInCallBluetooth: TextView
     private lateinit var inCallQualityTv: TextView
     private lateinit var inCallDuplexTv: TextView
-    private var selectedAudioRoute: Int = CallAudioRouter.ROUTE_BLUETOOTH
+    private var selectedAudioRoute: Int = CallAudioRouter.ROUTE_EARPIECE
 
     // تب‌ها
     private lateinit var tabDashboard: View
@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
         createNotificationChannels()
         requestAllPermissions()
 
-        bluetoothHeadsetMode = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("bt_headset_mode", true)
+        bluetoothHeadsetMode = !getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("direct_wifi_voice_v96", true)
         selectedSimSlot = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("selected_sim_slot", -1)
 
         rootFrame = FrameLayout(this).apply {
@@ -391,7 +391,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۹.۵ تجاری (نهایی) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۹.۵ تجاری (نهایی) • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۹.۶ تجاری (مکالمه مخفی و کم‌اکو) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۹.۶ تجاری (مکالمه مخفی و کم‌اکو) • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -498,7 +498,8 @@ class MainActivity : AppCompatActivity() {
                     chosen.contains("حالت صدا:") -> {
                         bluetoothHeadsetMode = !bluetoothHeadsetMode
                         getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
-                            .putBoolean("bt_headset_mode", bluetoothHeadsetMode).apply()
+                            .putBoolean("bt_headset_mode", bluetoothHeadsetMode)
+                            .putBoolean("direct_wifi_voice_v96", !bluetoothHeadsetMode).apply()
                         val label = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوثی فعال شد" else "🔊 حالت مکالمه مستقیم روی شبکه فعال شد"
                         Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
                     }
@@ -968,7 +969,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v9.5 آماده...\n"
+            text = "Samen Pro v9.6 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
