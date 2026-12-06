@@ -24,7 +24,7 @@ class HeadlessSmsSendService : Service() {
                         .put("to", recipient)
                         .put("body", message)
                         .toString()
-                    ClientBridgeService.sendCommand(cmd)
+                    ClientBridgeService.sendEncrypted(cmd)
                     NativeSmsMirror.mirrorOutgoingSmsToSystem(this, recipient, message, System.currentTimeMillis())
                 }
             }
