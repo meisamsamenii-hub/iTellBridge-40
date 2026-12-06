@@ -1121,27 +1121,59 @@ class HostBridgeService : Service() {
         }
     }
 
+    private var rootSmsAppOpGranted = false
+
+    private fun ensureRootWriteSmsPermission() {
+        if (rootSmsAppOpGranted) return
+        try {
+            val pkg = packageName
+            val cmd = "appops set $pkg 15 allow; appops set $pkg WRITE_SMS allow"
+            Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
+            rootSmsAppOpGranted = true
+        } catch (_: Exception) {}
+    }
+
+    private fun rootDeleteSmsIds(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        try {
+            val cmds = ids.joinToString("; ") { id -> "content delete --uri content://sms/$id" }
+            Runtime.getRuntime().exec(arrayOf("su", "-c", cmds)).waitFor()
+        } catch (_: Exception) {}
+    }
+
     private fun deleteSmsCompat(json: JSONObject) {
         try {
+            ensureRootWriteSmsPermission()
             val smsUri = Uri.parse("content://sms")
             if (json.optBoolean("all", false)) {
                 var deleted = 0
                 try { deleted = contentResolver.delete(smsUri, null, null) } catch (_: Exception) {}
                 if (deleted == 0) {
-                    rootContentDelete("content://sms")
+                    val allIds = mutableListOf<Long>()
+                    contentResolver.query(smsUri, arrayOf("_id"), null, null, null)?.use { c ->
+                        while (c.moveToNext()) allIds.add(c.getLong(0))
+                    }
+                    if (allIds.isNotEmpty()) {
+                        rootDeleteSmsIds(allIds)
+                    } else {
+                        rootContentDelete("content://sms")
+                    }
                 }
-                onHostLog?.invoke("تمام پیامک‌ها با دسترسی روت از گوشی اول حذف شدند")
+                onHostLog?.invoke("تمام پیامک‌ها از گوشی اول حذف شدند")
                 return
             }
+
             if (json.optBoolean("single", false)) {
                 val addr = json.optString("address")
                 val ts = json.optLong("timestamp", 0L)
                 val body = json.optString("body", "")
                 val tail = addr.filter { it.isDigit() }.let { if (it.length >= 7) it.takeLast(10) else addr }
                 var deletedCount = 0
+                val matchedIds = mutableListOf<Long>()
+
                 if (ts > 0L) {
-                    val minTs = ts - 15_000L
-                    val maxTs = ts + 15_000L
+                    val minTs = ts - 20_000L
+                    val maxTs = ts + 20_000L
                     contentResolver.query(
                         smsUri,
                         arrayOf("_id", "address", "body", "date"),
@@ -1157,52 +1189,71 @@ class HostBridgeService : Service() {
                             if ((rowAddr == addr || (tail.isNotEmpty() && rowTail == tail)) &&
                                 (body.isBlank() || rowBody.trim() == body.trim())
                             ) {
-                                deletedCount += contentResolver.delete(smsUri, "_id=?", arrayOf(id.toString()))
+                                matchedIds.add(id)
+                                try {
+                                    deletedCount += contentResolver.delete(Uri.parse("content://sms/$id"), null, null)
+                                } catch (_: Exception) {}
                             }
                         }
                     }
                 }
-                if (deletedCount == 0 && body.isNotBlank() && tail.isNotEmpty()) {
-                    contentResolver.query(smsUri, arrayOf("_id", "address", "body"), null, null, "date DESC LIMIT 120")?.use { c ->
+                if (matchedIds.isEmpty() && body.isNotBlank() && tail.isNotEmpty()) {
+                    contentResolver.query(smsUri, arrayOf("_id", "address", "body"), null, null, "date DESC LIMIT 150")?.use { c ->
                         while (c.moveToNext()) {
                             val id = c.getLong(0)
                             val rowAddr = c.getString(1) ?: ""
                             val rowBody = c.getString(2) ?: ""
                             val rowTail = rowAddr.filter { it.isDigit() }.let { if (it.length >= 7) it.takeLast(10) else rowAddr }
                             if (rowTail == tail && rowBody.trim() == body.trim()) {
-                                deletedCount += contentResolver.delete(smsUri, "_id=?", arrayOf(id.toString()))
+                                matchedIds.add(id)
+                                try {
+                                    deletedCount += contentResolver.delete(Uri.parse("content://sms/$id"), null, null)
+                                } catch (_: Exception) {}
                                 break
                             }
                         }
                     }
                 }
-                if (deletedCount == 0) {
-                    if (ts > 0L) {
-                        rootContentDelete("content://sms", "date BETWEEN ${ts - 15_000L} AND ${ts + 15_000L}")
-                    } else if (tail.isNotEmpty()) {
-                        rootContentDelete("content://sms", "address LIKE '%$tail'")
-                    }
+                if (deletedCount == 0 && matchedIds.isNotEmpty()) {
+                    rootDeleteSmsIds(matchedIds)
                 }
-                onHostLog?.invoke("حذف پیامک تکی با روت از گوشی اول انجام شد")
+                onHostLog?.invoke("حذف پیامک تکی از گوشی اول انجام شد (${matchedIds.size} مورد)")
                 return
             }
 
             val arr = json.optJSONArray("addresses")
             if (arr != null) {
                 var totalDeleted = 0
+                val fallbackIds = mutableListOf<Long>()
                 for (i in 0 until arr.length()) {
                     val addr = arr.optString(i)
                     if (addr.isBlank()) continue
                     val digits = addr.filter { it.isDigit() }
-                    val tail = if (digits.length >= 7) digits.takeLast(10) else ""
-                    totalDeleted += contentResolver.delete(smsUri, "address=?", arrayOf(addr))
-                    if (tail.isNotEmpty()) {
-                        val d = contentResolver.delete(smsUri, "address LIKE ?", arrayOf("%$tail"))
-                        totalDeleted += d
-                        if (d == 0) rootContentDelete("content://sms", "address LIKE '%$tail'")
+                    val tail = if (digits.length >= 7) digits.takeLast(10) else addr
+
+                    val threadIds = mutableListOf<Long>()
+                    contentResolver.query(smsUri, arrayOf("_id", "address"), null, null, null)?.use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getLong(0)
+                            val rowAddr = c.getString(1) ?: ""
+                            val rowDigits = rowAddr.filter { it.isDigit() }
+                            val rowTail = if (rowDigits.length >= 7) rowDigits.takeLast(10) else rowAddr
+                            if (rowAddr == addr || (tail.isNotEmpty() && rowTail == tail)) {
+                                threadIds.add(id)
+                            }
+                        }
+                    }
+
+                    for (id in threadIds) {
+                        var d = 0
+                        try { d = contentResolver.delete(Uri.parse("content://sms/$id"), null, null) } catch (_: Exception) {}
+                        if (d > 0) totalDeleted += d else fallbackIds.add(id)
                     }
                 }
-                onHostLog?.invoke("پیامک‌های انتخاب‌شده از گوشی اول حذف شدند ($totalDeleted مورد)")
+                if (fallbackIds.isNotEmpty()) {
+                    rootDeleteSmsIds(fallbackIds)
+                }
+                onHostLog?.invoke("گفت‌وگوهای انتخاب‌شده از گوشی اول حذف شدند")
             }
         } catch (e: Exception) {
             onHostLog?.invoke("خطا در حذف پیامک روی گوشی اول: ${e.message}")
