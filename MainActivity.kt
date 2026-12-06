@@ -391,7 +391,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۱۱.۰ تجاری (همگام‌سازی کامل پیامک + حذف روت + اینترنت بلوتوث) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۱۱.۰ تجاری (همگام‌سازی کامل پیامک + حذف روت + اینترنت بلوتوث) • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "گوشی اول • سیم‌کارت" else "گوشی دوم • اصلی"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -478,6 +478,13 @@ class MainActivity : AppCompatActivity() {
     private fun showProSettingsDialog() {
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
         val items = mutableListOf<String>()
+        val echoNow = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("echo_mode", CallAudioRouter.ECHO_AUTO)
+        val echoLabel = when (echoNow) {
+            CallAudioRouter.ECHO_STRONG -> "قوی"
+            CallAudioRouter.ECHO_OFF -> "خاموش"
+            else -> "خودکار"
+        }
+        items.add("🎙️ حذف اکوی مکالمه: $echoLabel (برای تغییر لمس کنید)")
         if (!isHost) {
             val audioModeLabel = if (bluetoothHeadsetMode) "🎧 حالت صدا: هندزفری بلوتوث (تغییر به بدون هندزفری)" else "🔊 حالت صدا: مستقیم روی شبکه (تغییر به هندزفری)"
             items.add(audioModeLabel)
@@ -509,6 +516,17 @@ class MainActivity : AppCompatActivity() {
             .setItems(items.toTypedArray()) { _, which ->
                 val chosen = items[which]
                 when {
+                    chosen.contains("حذف اکوی مکالمه") -> {
+                        val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                        val next = (prefs.getInt("echo_mode", CallAudioRouter.ECHO_AUTO) + 1) % 3
+                        prefs.edit().putInt("echo_mode", next).apply()
+                        val msg = when (next) {
+                            CallAudioRouter.ECHO_STRONG -> "حذف اکو: قوی (از مکالمه بعدی اعمال می‌شود)"
+                            CallAudioRouter.ECHO_OFF -> "حذف اکو: خاموش (از مکالمه بعدی اعمال می‌شود)"
+                            else -> "حذف اکو: خودکار (از مکالمه بعدی اعمال می‌شود)"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
                     chosen.contains("حالت صدا:") -> {
                         bluetoothHeadsetMode = !bluetoothHeadsetMode
                         getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()

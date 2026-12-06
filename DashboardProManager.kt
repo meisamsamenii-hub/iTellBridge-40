@@ -73,8 +73,8 @@ class DashboardProManager(
             setPadding(0, 0, 0, dp(14))
         }
         val brand = TextView(context).apply {
-            text = if (isHostRole) "Samen Pro • گوشی اول" else "Samen Pro"
-            textSize = 21f
+            text = if (isHostRole) "داشبورد میزبان" else "خانه"
+            textSize = 19f
             setTextColor(Color.WHITE)
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
