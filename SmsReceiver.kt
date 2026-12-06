@@ -8,7 +8,10 @@ import org.json.JSONObject
 
 class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Telephony.Sms.Intents.SMS_RECEIVED_ACTION) {
+        val action = intent.action
+        if (action == Telephony.Sms.Intents.SMS_RECEIVED_ACTION ||
+            action == Telephony.Sms.Intents.SMS_DELIVER_ACTION
+        ) {
             val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
             val fullMessage = StringBuilder()
             var sender = ""
@@ -18,14 +21,20 @@ class SmsReceiver : BroadcastReceiver() {
                 fullMessage.append(sms.messageBody)
             }
 
+            val ts = System.currentTimeMillis()
+            val bodyStr = fullMessage.toString()
+
             val payload = JSONObject().apply {
                 put("type", "NEW_SMS")
                 put("sender", sender)
-                put("body", fullMessage.toString())
-                put("timestamp", System.currentTimeMillis())
+                put("body", bodyStr)
+                put("timestamp", ts)
             }
 
             HostBridgeService.forwardEvent(payload.toString())
+            if (action == Telephony.Sms.Intents.SMS_DELIVER_ACTION) {
+                NativeSmsMirror.mirrorIncomingSmsToSystem(context, sender, bodyStr, ts)
+            }
         }
     }
 }

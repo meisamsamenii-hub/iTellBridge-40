@@ -25,6 +25,7 @@ class DashboardProManager(
     private val onToggleService: () -> Unit,
     private val onToggleHostData: (Boolean) -> Unit = {},
     private val onToggleHostHotspot: (Boolean) -> Unit = {},
+    private val onToggleHostBtTether: (Boolean) -> Unit = {},
     private val onOpenSettingsMenu: () -> Unit
 ) {
     private lateinit var statusDot: View
@@ -39,8 +40,11 @@ class DashboardProManager(
     private var hostDataTileLabel: TextView? = null
     private var hostHotspotTileIcon: TextView? = null
     private var hostHotspotTileLabel: TextView? = null
+    private var hostBtTileIcon: TextView? = null
+    private var hostBtTileLabel: TextView? = null
     private var isHostDataOn: Boolean = false
     private var isHostHotspotOn: Boolean = false
+    private var isHostBtTetherOn: Boolean = false
 
     private val colBg = Color.parseColor("#0B1120")
     private val colCard = Color.parseColor("#162036")
@@ -246,8 +250,38 @@ class DashboardProManager(
             hotspotTile.addView(hostHotspotTileIcon)
             hotspotTile.addView(hostHotspotTileLabel)
 
+            val btTetherTile = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = roundedBg(colCard, 16)
+                setPadding(dp(6), dp(14), dp(6), dp(14))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(3), 0, dp(3), 0)
+                }
+                setOnClickListener {
+                    val targetState = !isHostBtTetherOn
+                    onToggleHostBtTether(targetState)
+                }
+            }
+            hostBtTileIcon = TextView(context).apply {
+                text = "🔵"
+                textSize = 19f
+                gravity = Gravity.CENTER
+            }
+            hostBtTileLabel = TextView(context).apply {
+                text = "اینترنت بلوتوث"
+                textSize = 11f
+                setTextColor(colCyan)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            }
+            btTetherTile.addView(hostBtTileIcon)
+            btTetherTile.addView(hostBtTileLabel)
+
             netRow.addView(dataTile)
             netRow.addView(hotspotTile)
+            netRow.addView(btTetherTile)
             root.addView(netRow)
 
             // بخش نمایش رمز پویا روی داشبورد به درخواست کاربر برای امنیت بیشتر حذف شد
@@ -257,13 +291,16 @@ class DashboardProManager(
         return scroll
     }
 
-    fun updateHostNetworkState(dataEnabled: Boolean, hotspotEnabled: Boolean) {
+    fun updateHostNetworkState(dataEnabled: Boolean, hotspotEnabled: Boolean, btTetherEnabled: Boolean = isHostBtTetherOn) {
         isHostDataOn = dataEnabled
         isHostHotspotOn = hotspotEnabled
-        hostDataTileLabel?.text = if (dataEnabled) "اینترنت گوشی اول: روشن ✅" else "اینترنت گوشی اول: خاموش ⛔"
+        isHostBtTetherOn = btTetherEnabled
+        hostDataTileLabel?.text = if (dataEnabled) "اینترنت اول: روشن ✅" else "اینترنت اول: خاموش ⛔"
         hostDataTileLabel?.setTextColor(if (dataEnabled) colEmerald else colRose)
-        hostHotspotTileLabel?.text = if (hotspotEnabled) "هات‌اسپات اول: روشن 📶" else "هات‌اسپات اول: خاموش ⛔"
+        hostHotspotTileLabel?.text = if (hotspotEnabled) "هات‌اسپات: روشن 📶" else "هات‌اسپات: خاموش ⛔"
         hostHotspotTileLabel?.setTextColor(if (hotspotEnabled) colEmerald else colAmber)
+        hostBtTileLabel?.text = if (btTetherEnabled) "نت بلوتوث: روشن 🔵" else "اینترنت بلوتوث"
+        hostBtTileLabel?.setTextColor(if (btTetherEnabled) colEmerald else colCyan)
     }
 
     fun updateConnectionState(

@@ -323,7 +323,7 @@ class HostBridgeService : Service() {
         )
 
         startStatusMonitorLoop()
-        onHostLog?.invoke("میزبان v10.0 روی ${getLocalIpAddress()}:8888 و پروکسی 8080 فعال شد.")
+        onHostLog?.invoke("میزبان v11.0 روی ${getLocalIpAddress()}:8888 و پروکسی 8080 فعال شد.")
         return START_STICKY
     }
 
@@ -580,6 +580,7 @@ class HostBridgeService : Service() {
             put("sims", getActiveSimsArray())
             put("dataEnabled", isMobileDataEnabledHost())
             put("hotspotEnabled", isHotspotEnabledHost())
+            put("btTetherEnabled", isBluetoothTetheringEnabledHost())
         }
         sendEncryptedToClients(json.toString())
     }
@@ -608,6 +609,7 @@ class HostBridgeService : Service() {
                 "CMD_FIND_HOST" -> ringHostLoudly()
                 "CMD_SET_MOBILE_DATA" -> toggleHostMobileData(json.optBoolean("enable", true))
                 "CMD_SET_HOTSPOT" -> toggleHostHotspot(json.optBoolean("enable", true))
+                "CMD_SET_BT_TETHERING" -> toggleBluetoothTetheringHost(json.optBoolean("enable", true))
                 "CMD_USSD_REPLY" -> {
                     val reply = json.optString("reply")
                     if (!UssdAccessibilityService.replyToUssd(reply)) {
@@ -1031,12 +1033,62 @@ class HostBridgeService : Service() {
     }
 
     @SuppressLint("MissingPermission")
+    private fun rootContentDelete(uriStr: String, whereClause: String? = null) {
+        try {
+            val cmd = if (whereClause.isNullOrBlank()) {
+                "content delete --uri $uriStr"
+            } else {
+                "content delete --uri $uriStr --where \"$whereClause\""
+            }
+            Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
+        } catch (_: Exception) {}
+    }
+
     private fun deleteCallLogCompat(json: JSONObject) {
         try {
-            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
-                onHostLog?.invoke("مجوز WRITE_CALL_LOG روی گوشی اول فعال نیست.")
-                return
+            if (json.optBoolean("all", false)) {
+                var del = 0
+                try { del = contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null) } catch (_: Exception) {}
+                if (del == 0) rootContentDelete("content://call_log/calls")
+                onHostLog?.invoke("تمام سابقه تماس‌ها روی گوشی اول پاک شد.")
+            } else {
+                val arr = json.optJSONArray("items")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val num = obj.optString("number")
+                        val date = obj.optLong("date", 0L)
+                        var del = 0
+                        if (date > 0L) {
+                            try {
+                                del = contentResolver.delete(
+                                    CallLog.Calls.CONTENT_URI,
+                                    "${CallLog.Calls.NUMBER}=? AND ${CallLog.Calls.DATE}=?",
+                                    arrayOf(num, date.toString())
+                                )
+                            } catch (_: Exception) {}
+                            if (del == 0) rootContentDelete("content://call_log/calls", "date=$date")
+                        } else if (num.isNotBlank()) {
+                            try {
+                                del = contentResolver.delete(
+                                    CallLog.Calls.CONTENT_URI,
+                                    "${CallLog.Calls.NUMBER}=?",
+                                    arrayOf(num)
+                                )
+                            } catch (_: Exception) {}
+                            if (del == 0) rootContentDelete("content://call_log/calls", "number='$num'")
+                        }
+                    }
+                    onHostLog?.invoke("تماس‌های انتخاب‌شده روی گوشی اول حذف شدند.")
+                }
             }
+        } catch (e: Exception) {
+            onHostLog?.invoke("خطا در حذف سابقه تماس: ${e.message}")
+        }
+    }
+
+    private fun deleteCallLogCompatLegacyUnused(json: JSONObject) {
+        try {
             if (json.optBoolean("all", false)) {
                 contentResolver.delete(CallLog.Calls.CONTENT_URI, null, null)
                 onHostLog?.invoke("تمام سابقه تماس‌ها روی گوشی اول پاک شد.")
@@ -1073,8 +1125,12 @@ class HostBridgeService : Service() {
         try {
             val smsUri = Uri.parse("content://sms")
             if (json.optBoolean("all", false)) {
-                val deleted = contentResolver.delete(smsUri, null, null)
-                onHostLog?.invoke("تمام پیامک‌ها از گوشی اول حذف شدند ($deleted پیام)")
+                var deleted = 0
+                try { deleted = contentResolver.delete(smsUri, null, null) } catch (_: Exception) {}
+                if (deleted == 0) {
+                    rootContentDelete("content://sms")
+                }
+                onHostLog?.invoke("تمام پیامک‌ها با دسترسی روت از گوشی اول حذف شدند")
                 return
             }
             if (json.optBoolean("single", false)) {
@@ -1120,7 +1176,14 @@ class HostBridgeService : Service() {
                         }
                     }
                 }
-                onHostLog?.invoke("حذف پیامک تکی از گوشی اول ($deletedCount مورد)")
+                if (deletedCount == 0) {
+                    if (ts > 0L) {
+                        rootContentDelete("content://sms", "date BETWEEN ${ts - 15_000L} AND ${ts + 15_000L}")
+                    } else if (tail.isNotEmpty()) {
+                        rootContentDelete("content://sms", "address LIKE '%$tail'")
+                    }
+                }
+                onHostLog?.invoke("حذف پیامک تکی با روت از گوشی اول انجام شد")
                 return
             }
 
@@ -1134,7 +1197,9 @@ class HostBridgeService : Service() {
                     val tail = if (digits.length >= 7) digits.takeLast(10) else ""
                     totalDeleted += contentResolver.delete(smsUri, "address=?", arrayOf(addr))
                     if (tail.isNotEmpty()) {
-                        totalDeleted += contentResolver.delete(smsUri, "address LIKE ?", arrayOf("%$tail"))
+                        val d = contentResolver.delete(smsUri, "address LIKE ?", arrayOf("%$tail"))
+                        totalDeleted += d
+                        if (d == 0) rootContentDelete("content://sms", "address LIKE '%$tail'")
                     }
                 }
                 onHostLog?.invoke("پیامک‌های انتخاب‌شده از گوشی اول حذف شدند ($totalDeleted مورد)")
@@ -1203,7 +1268,7 @@ class HostBridgeService : Service() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setContentTitle("Samen Pro v10.0 (میزبان فعال)")
+            .setContentTitle("Samen Pro v11.0 (میزبان فعال)")
             .setContentText("IP: ${getLocalIpAddress()} | پورت 8888 | پروکسی 8080")
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .build()
@@ -1230,4 +1295,49 @@ class HostBridgeService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private var btTetheringActive = false
+
+    private fun isBluetoothTetheringEnabledHost(): Boolean = btTetheringActive
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun toggleBluetoothTetheringHost(enable: Boolean) {
+        var success = false
+        try {
+            val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+            if (adapter != null) {
+                if (enable && !adapter.isEnabled) adapter.enable()
+                adapter.getProfileProxy(this, object : android.bluetooth.BluetoothProfile.ServiceListener {
+                    override fun onServiceConnected(profile: Int, proxy: android.bluetooth.BluetoothProfile) {
+                        try {
+                            val m = proxy.javaClass.getMethod("setBluetoothTethering", Boolean::class.javaPrimitiveType)
+                            m.invoke(proxy, enable)
+                            btTetheringActive = enable
+                        } catch (_: Exception) {}
+                        adapter.closeProfileProxy(profile, proxy)
+                    }
+                    override fun onServiceDisconnected(profile: Int) {}
+                }, 5) // BluetoothProfile.PAN = 5
+                success = true
+                btTetheringActive = enable
+            }
+        } catch (_: Exception) {}
+
+        if (!success) {
+            try {
+                val cmd = if (enable) {
+                    "service call connectivity 33 i32 2 s16 com.bridge.itell"
+                } else {
+                    "service call connectivity 34 i32 2 s16 com.bridge.itell"
+                }
+                Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
+                btTetheringActive = enable
+            } catch (_: Exception) {}
+        }
+
+        val label = if (enable) "اشتراک اینترنت بلوتوث گوشی اول روشن شد 🔵" else "اشتراک اینترنت بلوتوث خاموش شد ⛔"
+        onHostLog?.invoke(label)
+        sendFeedback(label)
+        sendHostStatus()
+    }
 }

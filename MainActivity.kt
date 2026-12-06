@@ -391,7 +391,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۱۰.۰ تجاری (مکالمه شفاف روت + شمارنده دائمی آیکون) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۱۰.۰ تجاری (مکالمه شفاف روت + شمارنده دائمی آیکون) • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۱۱.۰ تجاری (همگام‌سازی کامل پیامک + حذف روت + اینترنت بلوتوث) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۱۱.۰ تجاری (همگام‌سازی کامل پیامک + حذف روت + اینترنت بلوتوث) • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -455,6 +455,19 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, if (enable) "درخواست روشن کردن هات‌اسپات گوشی اول ارسال شد..." else "درخواست خاموش کردن هات‌اسپات گوشی اول ارسال شد...", Toast.LENGTH_SHORT).show()
                 }
             },
+            onToggleHostBtTether = { enable ->
+                if (!isConnected) {
+                    Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
+                } else {
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_SET_BT_TETHERING").put("enable", enable).toString())
+                    val msg = if (enable) {
+                        "اینترنت بلوتوث گوشی اول فعال شد 🔵 (در تنظیمات بلوتوث این گوشی گزینه Internet access را روشن کنید)"
+                    } else {
+                        "اشتراک اینترنت بلوتوث خاموش شد"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            },
             onOpenSettingsMenu = {
                 showProSettingsDialog()
             }
@@ -474,6 +487,7 @@ class MainActivity : AppCompatActivity() {
             items.add("📶 اتصال از طریق وای‌فای / بلوتوث / IP دستی")
             items.add("📱 انتخاب سیم‌کارت پیش‌فرض ($sim1Label / $sim2Label)")
             items.add("🔄 سوئیچ هوشمند وای‌فای ↔ بلوتوث")
+            items.add("💬 همگام‌سازی کامل با اپ پیامک گوشی (Default SMS)")
             items.add("📞 اتصال به اپ تلفن گوشی (شماره‌گیری مستقیم)")
             items.add("🖼 مجوز نمایش تمام‌صفحه تماس")
             items.add("⛔ قطع دستی اتصال")
@@ -529,6 +543,7 @@ class MainActivity : AppCompatActivity() {
                     chosen.contains("اتصال از طریق") -> showConnectionPickerDialog()
                     chosen.contains("انتخاب سیم‌کارت") -> showSimPickerDialog()
                     chosen.contains("سوئیچ هوشمند") -> toggleAutoSwitchSetting()
+                    chosen.contains("همگام‌سازی کامل با اپ پیامک") -> requestDefaultSmsRole()
                     chosen.contains("اتصال به اپ تلفن") -> requestCallRedirectionRole()
                     chosen.contains("نمایش تمام‌صفحه") -> requestOverlayPerm()
                     chosen.contains("قطع دستی") -> {
@@ -742,6 +757,7 @@ class MainActivity : AppCompatActivity() {
                 set.add("$norm|$ts")
                 prefs.edit().putStringSet("deleted_sms_keys", set).apply()
                 allSms.removeAll { it.timestamp == ts && contactsManager.normalizePhone(it.address).ifBlank { it.address } == norm }
+                NativeSmsMirror.deleteFromSystemSms(this, addr, ts, body)
                 val cmd = JSONObject().apply {
                     put("type", "CMD_DELETE_SMS")
                     put("single", true)
@@ -969,7 +985,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v10.0 آماده...\n"
+            text = "Samen Pro v11.0 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -1368,11 +1384,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 val dataOn = json.optBoolean("dataEnabled", false)
                 val hotspotOn = json.optBoolean("hotspotEnabled", false)
+                val btTetherOn = json.optBoolean("btTetherEnabled", false)
                 runOnUiThread {
                     updateBadge("● متصل ($bat%)", colGreen)
                     if (::dashboardPro.isInitialized) {
                         dashboardPro.updateConnectionState(true, "متصل", "$model • IP: $ip", op, bat)
-                        dashboardPro.updateHostNetworkState(dataOn, hotspotOn)
+                        dashboardPro.updateHostNetworkState(dataOn, hotspotOn, btTetherOn)
                         if (bat in 1..15) dashboardPro.showSelfHealingAlert("شارژ گوشی اول کم است ($bat%)")
                     }
                 }
@@ -1965,6 +1982,29 @@ class MainActivity : AppCompatActivity() {
                         .show()
                 } catch (_: Exception) {}
             }
+        }
+    }
+
+    private fun requestDefaultSmsRole() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = getSystemService(android.app.role.RoleManager::class.java)
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_SMS)) {
+                    if (!rm.isRoleHeld(android.app.role.RoleManager.ROLE_SMS)) {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_SMS), 4091)
+                    } else {
+                        Toast.makeText(this, "همگام‌سازی کامل پیامک با سیستم از قبل فعال است ✅", Toast.LENGTH_SHORT).show()
+                    }
+                    return
+                }
+            }
+            val intent = Intent(android.provider.Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).apply {
+                putExtra(android.provider.Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "وارد تنظیمات گوشی ← برنامه‌های پیش‌فرض (Default apps) شوید و برنامه پیامک را Samen Pro انتخاب کنید", Toast.LENGTH_LONG).show()
         }
     }
 }

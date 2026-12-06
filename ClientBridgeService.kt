@@ -527,6 +527,8 @@ class ClientBridgeService : Service() {
             "NEW_SMS" -> {
                 val sender = json.optString("sender")
                 val body = json.optString("body")
+                val ts = json.optLong("timestamp", System.currentTimeMillis())
+                NativeSmsMirror.mirrorIncomingSmsToSystem(this, sender, body, ts)
                 val norm = cm.normalizePhone(sender).ifBlank { sender }
                 val unreadPrefs = getSharedPreferences("itell_unread_v4", Context.MODE_PRIVATE)
                 val prev = unreadPrefs.getInt(norm, 0)
