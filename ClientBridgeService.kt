@@ -99,10 +99,36 @@ class ClientBridgeService : Service() {
             val unreadSms = getTotalUnreadSms(context)
             val missedCalls = getMissedCallsCount(context)
             if (unreadSms <= 0) {
+                nm.cancel(200)
                 nm.cancel(201)
                 for (id in 2000..2705) {
                     try { nm.cancel(id) } catch (_: Exception) {}
                 }
+            } else {
+                try {
+                    val openIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra("OPEN_TAB_INDEX", 2)
+                    }
+                    val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val openPi = PendingIntent.getActivity(context, 200, openIntent, piFlags)
+                    val summaryNotif = NotificationCompat.Builder(context, "sms_channel_v2")
+                        .setSmallIcon(android.R.drawable.sym_action_chat)
+                        .setContentTitle("پیامک‌های خوانده‌نشده ($unreadSms)")
+                        .setContentText("شما $unreadSms پیامک خوانده‌نشده دارید")
+                        .setNumber(unreadSms)
+                        .setSilent(true)
+                        .setOnlyAlertOnce(true)
+                        .setGroup("samen_sms_group")
+                        .setGroupSummary(true)
+                        .setContentIntent(openPi)
+                        .build()
+                    nm.notify(200, summaryNotif)
+                } catch (_: Exception) {}
             }
             if (missedCalls <= 0) {
                 nm.cancel(302)
@@ -605,6 +631,7 @@ class ClientBridgeService : Service() {
             .setOnlyAlertOnce(false)
             .setContentIntent(openPi)
             .setNumber(badgeCount)
+            .setGroup(if (channelId == "sms_channel_v2") "samen_sms_group" else null)
             .setAutoCancel(true)
 
         if (!otpCode.isNullOrBlank()) {

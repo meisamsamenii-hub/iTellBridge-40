@@ -391,7 +391,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۹.۸ تجاری (مکالمه روت بی‌صدا و بدون اکو) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۹.۸ تجاری (مکالمه روت بی‌صدا و بدون اکو) • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۱۰.۰ تجاری (مکالمه شفاف روت + شمارنده دائمی آیکون) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۱۰.۰ تجاری (مکالمه شفاف روت + شمارنده دائمی آیکون) • حالت گوشی دوم (اصلی)"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -969,7 +969,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         logText = TextView(this).apply {
-            text = "Samen Pro v9.8 آماده...\n"
+            text = "Samen Pro v10.0 آماده...\n"
             textSize = 11f
             setTextColor(colSubText)
             setLineSpacing(dp(4).toFloat(), 1f)
