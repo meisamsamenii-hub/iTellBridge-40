@@ -17,11 +17,11 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Samen Pro v9.7 - Root Anti-Echo & Privacy Wi-Fi Hotspot Voice Engine
- * - In Root mode on Host (J2): captures clean VOICE_DOWNLINK (only caller voice, eliminating self-echo!)
- *   with automatic fallback to VOICE_CALL if chipset HAL restricts VOICE_DOWNLINK
- * - Strong Acoustic Echo Ducking + Downlink-to-Uplink Cross-Correlation Gate to eliminate self-repeat
- * - Host speaker volume locked to level 1 (minimum) + clean digital soft-limiter gain
+ * Samen Pro v9.8 - Root Silent-Speaker & Hardware Audio Injection Engine
+ * - In Root mode on Host (J2): keeps J2 rear speaker completely silent (ROUTE_EARPIECE + volume 0)
+ *   and injects S26 uplink audio into modem via tinymix / Audio HAL commands
+ * - Captures clean caller voice via VOICE_CALL with hardware AEC + Self-Repeat Suppression Gate
+ * - Non-root fallback: minimum speaker volume (level 1) + digital soft-limiter gain
  */
 class CallAudioRouter(
     private val context: Context,
@@ -59,6 +59,7 @@ class CallAudioRouter(
     private var sharedSocket: DatagramSocket? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var prevHostVoiceVolume: Int = -1
+    private var rootAudioInjected: Boolean = false
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -85,12 +86,22 @@ class CallAudioRouter(
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
 
         if (isHostMode) {
-            // اسپیکر J2 روی سطح ۱ (حداقل صدا) تا صدای شما فقط به میکروفون J2 برسد و در محیط پخش نشود
-            setAudioRoute(ROUTE_SPEAKER)
-            try {
-                prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-                audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 1, 0)
-            } catch (_: Exception) {}
+            if (hasRoot) {
+                // حالت روت روی J2: اسپیکر پشتی کاملاً خاموش و صدای تماس در J2 بی‌صدا می‌شود
+                setAudioRoute(ROUTE_EARPIECE)
+                try {
+                    prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0)
+                } catch (_: Exception) {}
+                enableRootIncallInjection(true)
+            } else {
+                // حالت بدون روت: حداقل صدا (سطح ۱) برای حفظ حریم خصوصی
+                setAudioRoute(ROUTE_SPEAKER)
+                try {
+                    prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 1, 0)
+                } catch (_: Exception) {}
+            }
         } else {
             // گوشی دوم (S26 Ultra): پیش‌فرض بلندگوی مکالمه بالای صفحه (Earpiece)
             setAudioRoute(ROUTE_EARPIECE)
@@ -112,6 +123,31 @@ class CallAudioRouter(
         startUplink(hasRoot)
         startDownlinkWithJitterBuffer()
         startStatsMonitor()
+    }
+
+    private fun enableRootIncallInjection(enable: Boolean) {
+        thread(name = "SamenRootMixer") {
+            try {
+                val cmds = if (enable) {
+                    arrayOf(
+                        "tinymix 'Incall_Music Audio Mixer MultiMedia1' 1",
+                        "tinymix 'Incall_Music_2 Audio Mixer MultiMedia2' 1",
+                        "tinymix 'Voice Tx Mixer SLIM_0_TX_Voice' 1",
+                        "tinymix 'Speaker Function' 0"
+                    )
+                } else {
+                    arrayOf(
+                        "tinymix 'Incall_Music Audio Mixer MultiMedia1' 0",
+                        "tinymix 'Incall_Music_2 Audio Mixer MultiMedia2' 0",
+                        "tinymix 'Voice Tx Mixer SLIM_0_TX_Voice' 0",
+                        "tinymix 'Speaker Function' 1"
+                    )
+                }
+                val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmds.joinToString("; ")))
+                proc.waitFor()
+                rootAudioInjected = enable
+            } catch (_: Exception) {}
+        }
     }
 
     fun setAudioRoute(route: Int) {
@@ -166,11 +202,10 @@ class CallAudioRouter(
     }
 
     private fun createBestRecorder(hasRoot: Boolean, minRecBuf: Int): AudioRecord? {
-        // در حالت روت ابتدا VOICE_DOWNLINK تست می‌شود تا فقط صدای طرف مقابل ضبط شود و صدای خودتان تکرار نگردد
         val candidates = if (hasRoot) {
             intArrayOf(
-                MediaRecorder.AudioSource.VOICE_DOWNLINK,
                 MediaRecorder.AudioSource.VOICE_CALL,
+                MediaRecorder.AudioSource.VOICE_DOWNLINK,
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION
             )
         } else {
@@ -197,10 +232,9 @@ class CallAudioRouter(
         val now = System.currentTimeMillis()
         val timeSinceDownlink = now - lastDownlinkSpeechMs
 
-        // حذف کامل برگشت صدای خودتان از J2 به S26 (Self-Repeat Suppression)
-        // وقتی صدای شما از S26 به J2 ارسال شده و در J2 پخش می‌شود، ارسال مجدد آن به S26 مسدود می‌گردد
+        // مسدودسازی کامل تکرار صدای کاربر (Self-Repeat Suppression) هنگام دریافت صدا از S26
         val echoDuckFactor = when {
-            isHostMode && timeSinceDownlink < 260L && downlinkEnergyRms > 220 -> 0.04f
+            isHostMode && timeSinceDownlink < 280L && downlinkEnergyRms > 180 -> 0.02f
             !isHostMode && timeSinceDownlink < 160L && downlinkEnergyRms > 380 -> 0.14f
             else -> 1.0f
         }
@@ -212,7 +246,7 @@ class CallAudioRouter(
             val hi = pcm[i + 1].toInt()
             var sample = (hi shl 8) or lo
 
-            if (abs(sample) < 120 || effectiveGain < 0.08f) {
+            if (abs(sample) < 120 || effectiveGain < 0.05f) {
                 sample = 0
             } else {
                 var scaled = (sample * effectiveGain).toInt()
@@ -270,7 +304,6 @@ class CallAudioRouter(
             val headerWrapper = ByteBuffer.wrap(packetBuf)
             var seqNum = 0
 
-            // در حالت روت گین متعادل (0.95f) برای جلوگیری از تکرار صدا و نویز خط
             val uplinkGain = if (isHostMode) {
                 if (hasRoot) 0.95f else 2.20f
             } else {
@@ -380,7 +413,7 @@ class CallAudioRouter(
 
                         val rms = computeFrameRms(payload, 0, FRAME_BYTES)
                         downlinkEnergyRms = rms
-                        if (rms > 240) {
+                        if (rms > 200) {
                             lastDownlinkSpeechMs = now
                         }
 
@@ -438,7 +471,11 @@ class CallAudioRouter(
         } catch (_: Exception) {}
         wifiLock = null
 
-        if (isHostMode && prevHostVoiceVolume > 0) {
+        if (rootAudioInjected) {
+            enableRootIncallInjection(false)
+        }
+
+        if (isHostMode && prevHostVoiceVolume >= 0) {
             try {
                 audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, prevHostVoiceVolume, 0)
             } catch (_: Exception) {}
