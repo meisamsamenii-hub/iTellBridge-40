@@ -106,8 +106,9 @@ class CallAudioRouter(
                 setAudioRoute(ROUTE_EARPIECE)
                 try {
                     prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-                    // روی J2 ولوم ۱ (حداقل غیرصفر) نگه داشته می‌شود تا مسیر AudioTrack قطع نشود ولی از بیرون صدایی پخش نشود
-                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 1, 0)
+                    // روی J2 ولوم ۲ روی بلندگوی مکالمه (Earpiece) تنظیم می‌شود تا داخل کیف/جیب بی‌صدا باشد ولی صدای شما برای طرف مقابل کاملاً واضح ارسال شود
+                    val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(2)
+                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 2.coerceAtMost(maxV), 0)
                 } catch (_: Exception) {}
                 enableRootIncallInjection(true)
             } else {
@@ -293,12 +294,15 @@ class CallAudioRouter(
             val hi = pcm[i + 1].toInt()
             val rawSample = ((hi shl 8) or lo).toFloat()
 
-            // حذف فرکانس‌های بمِ طنین‌دار (High-Pass Filter)
-            val hpOut = hpAlpha * (hpPrevOut + rawSample - hpPrevIn)
-            hpPrevIn = rawSample
-            hpPrevOut = hpOut
-
-            var sample = hpOut.toInt()
+            // فیلتر بالاگذر فقط روی گوشی اول (Host) اعمال می‌شود تا صدای کاربر در گوشی دوم (Client) طبیعی و پرحجم بماند
+            var sample = if (isHostMode) {
+                val hpOut = hpAlpha * (hpPrevOut + rawSample - hpPrevIn)
+                hpPrevIn = rawSample
+                hpPrevOut = hpOut
+                hpOut.toInt()
+            } else {
+                rawSample.toInt()
+            }
             if (abs(sample) < 45) {
                 sample = 0
             } else {
@@ -354,7 +358,11 @@ class CallAudioRouter(
             val headerWrapper = ByteBuffer.wrap(packetBuf)
             var seqNum = 0
 
-            val uplinkGain = if (isHostMode && !hasRoot) 1.8f else 1.0f
+            val uplinkGain = when {
+                isHostMode && !hasRoot -> 1.8f
+                !isHostMode -> 1.45f
+                else -> 1.0f
+            }
 
             recorder.startRecording()
 
