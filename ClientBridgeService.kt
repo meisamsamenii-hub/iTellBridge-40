@@ -83,6 +83,10 @@ class ClientBridgeService : Service() {
             instance?.sendEncryptedInternal(plainJson)
         }
 
+        fun sendCommand(plainJson: String) {
+            sendEncrypted(plainJson)
+        }
+
         fun stopRingtone() {
             instance?.stopRingtoneInternal()
         }
