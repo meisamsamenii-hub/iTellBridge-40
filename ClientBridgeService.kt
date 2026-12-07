@@ -5,7 +5,14 @@ import android.app.*
 import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import android.os.Build
 import android.os.IBinder
 import android.media.AudioAttributes
@@ -37,6 +44,11 @@ class ClientBridgeService : Service() {
     @Volatile private var hasPendingIncomingCall = false
     @Volatile private var pendingIncomingNumber = ""
     private var wifiLock: WifiManager.WifiLock? = null
+    private var outgoingSmsObserver: ContentObserver? = null
+    private var lastObservedOutgoingId: Long = -1L
+    private val forwardedOutgoingIds = HashSet<Long>()
+    private var lastForwardedOutKey: String = ""
+    private var lastForwardedOutTime: Long = 0L
     @Volatile private var loopRunning = false
     @Volatile private var preferIpSwitch = false
     private val bgDiscovery = DiscoveryManager()
@@ -44,6 +56,7 @@ class ClientBridgeService : Service() {
     companion object {
         const val ACTION_CONNECT = "com.bridge.itell.ACTION_CONNECT"
         const val ACTION_CONNECT_BT = "com.bridge.itell.ACTION_CONNECT_BT"
+        const val ACTION_AUTO_CONNECT = "com.bridge.itell.ACTION_AUTO_CONNECT"
         const val ACTION_DISCONNECT = "com.bridge.itell.ACTION_DISCONNECT"
         const val ACTION_SET_AUTO_SWITCH = "com.bridge.itell.ACTION_SET_AUTO_SWITCH"
         const val EXTRA_HOST_IP = "extra_host_ip"
@@ -56,7 +69,7 @@ class ClientBridgeService : Service() {
         @Volatile var connectedHostIp = ""
         @Volatile var targetHostIp = ""
         @Volatile var targetBtMac = ""
-        @Volatile var connectionMode = "IP"
+        @Volatile var connectionMode = "AUTO"
         @Volatile var activeTransport = "NONE"
         @Volatile var autoSwitchEnabled = true
         @Volatile var userManuallyDisconnected = false
@@ -147,10 +160,12 @@ class ClientBridgeService : Service() {
         targetHostIp = prefs.getString("host_ip", "") ?: ""
         targetBtMac = prefs.getString("bt_mac", "") ?: ""
         startBackgroundHostDiscovery()
+        startWifiUpgradeMonitor()
+        registerOutgoingSmsInterceptor()
     }
 
     private fun startBackgroundHostDiscovery() {
-        bgDiscovery.startClientDiscovery { host ->
+        bgDiscovery.startClientDiscovery(this) { host ->
             if (HostBridgeService.isRunning && host.ip == HostBridgeService.getLocalIpAddress()) {
                 return@startClientDiscovery
             }
@@ -161,12 +176,46 @@ class ClientBridgeService : Service() {
                 getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
                     .putString("host_ip", host.ip).apply()
             }
-            // اگر الان روی بلوتوث هستیم و وای‌فای/هات‌اسپات گوشی اول پیدا شد، خودکار به وای‌فای سوئیچ کن
+            // اگر الان روی بلوتوث هستیم و وای‌فای/هات‌اسپات گوشی اول پیدا شد، خودکار به وای‌فای ارتقا بده
             if (autoSwitchEnabled && !userManuallyDisconnected && isConnected && activeTransport == "BT") {
                 preferIpSwitch = true
-                onLog?.invoke("وای‌فای/هات‌اسپات گوشی اول (${host.ip}) پیدا شد ← سوئیچ خودکار به وای‌فای...")
+                onLog?.invoke("وای‌فای/هات‌اسپات گوشی اول (${host.ip}) پیدا شد ← ارتقای خودکار به وای‌فای...")
                 stopRingtoneInternal()
-        disconnectSocket()
+                disconnectSocket()
+            }
+        }
+    }
+
+    /**
+     * پایشگر هوشمند ارتقای اتصال: وقتی هم بلوتوث و هم وای‌فای/هات‌اسپات روشن باشند،
+     * به محض آماده شدن وای‌فای یا هات‌اسپات، اتصال را خودکار از بلوتوث به مسیر پرسرعت وای‌فای منتقل می‌کند.
+     */
+    private fun startWifiUpgradeMonitor() {
+        thread(name = "SamenWifiUpgradeProbe") {
+            while (isRunning) {
+                try {
+                    Thread.sleep(4000L)
+                    if (!isRunning || userManuallyDisconnected || !autoSwitchEnabled) continue
+                    if (isConnected && activeTransport == "BT") {
+                        val wifiNet = DiscoveryManager.findWifiNetwork(this)
+                        if (wifiNet != null) {
+                            val probeIps = buildCandidateIps(targetHostIp)
+                            for (ip in probeIps) {
+                                try {
+                                    val testSock = openBoundWifiSocket(ip, 8888, 900)
+                                    testSock.close()
+                                    targetHostIp = ip
+                                    getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                                        .putString("host_ip", ip).apply()
+                                    preferIpSwitch = true
+                                    onLog?.invoke("شبکه وای‌فای/هات‌اسپات ($ip) در دسترس شد ← انتقال خودکار از بلوتوث به وای‌فای...")
+                                    disconnectSocket()
+                                    break
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
             }
         }
     }
@@ -197,15 +246,15 @@ class ClientBridgeService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     102,
-                    buildForegroundNotification("در حال اتصال به گوشی میزبان..."),
+                    buildForegroundNotification("در حال جستجوی خودکار گوشی اول..."),
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 )
             } else {
-                startForeground(102, buildForegroundNotification("در حال اتصال به گوشی میزبان..."))
+                startForeground(102, buildForegroundNotification("در حال جستجوی خودکار گوشی اول..."))
             }
         } catch (_: Exception) {
             try {
-                startForeground(102, buildForegroundNotification("در حال اتصال به گوشی میزبان..."))
+                startForeground(102, buildForegroundNotification("در حال جستجوی خودکار گوشی اول..."))
             } catch (_: Exception) {
             }
         }
@@ -249,12 +298,12 @@ class ClientBridgeService : Service() {
                     startConnectionLoop()
                 }
             }
-            else -> {
+            ACTION_AUTO_CONNECT, null -> {
                 val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
-                connectionMode = prefs.getString("conn_mode", "IP") ?: "IP"
+                connectionMode = prefs.getString("conn_mode", "AUTO") ?: "AUTO"
                 targetHostIp = prefs.getString("host_ip", "") ?: ""
                 targetBtMac = prefs.getString("bt_mac", "") ?: ""
-                if (!userManuallyDisconnected && (targetHostIp.isNotBlank() || targetBtMac.isNotBlank())) {
+                if (!userManuallyDisconnected) {
                     startConnectionLoop()
                 }
             }
@@ -262,36 +311,49 @@ class ClientBridgeService : Service() {
         return START_STICKY
     }
 
+    private fun buildCandidateBtMacs(): List<String> {
+        val list = LinkedHashSet<String>()
+        if (targetBtMac.isNotBlank()) list.add(targetBtMac)
+        for (dev in BluetoothBridgeHelper.getPairedDevices(this)) {
+            if (dev.address.isNotBlank()) list.add(dev.address)
+        }
+        return list.toList()
+    }
+
     private fun startConnectionLoop() {
         if (loopRunning) return
         loopRunning = true
-        thread {
+        thread(name = "SamenSmartConnLoop") {
             while (loopRunning && !userManuallyDisconnected) {
                 if (!isConnected) {
-                    if (autoSwitchEnabled) {
-                        var ipTriedAndConnected = false
-                        if (targetHostIp.isNotBlank()) {
-                            preferIpSwitch = false
-                            ipTriedAndConnected = connectOnce(targetHostIp, 2000)
+                    if (autoSwitchEnabled || connectionMode == "AUTO") {
+                        // اولویت ۱: اتصال پرسرعت از طریق وای‌فای مشترک یا هات‌اسپات گوشی اول
+                        preferIpSwitch = false
+                        val wifiConnected = connectOnce(targetHostIp, 1800)
+
+                        // اولویت ۲: اگر وای‌فای/هات‌اسپات در دسترس نبود، اتصال خودکار به بلوتوث جفت‌شده
+                        if (!wifiConnected && !userManuallyDisconnected && !preferIpSwitch) {
+                            for (mac in buildCandidateBtMacs()) {
+                                if (isConnected || userManuallyDisconnected || preferIpSwitch) break
+                                connectOnceBluetooth(mac)
+                            }
                         }
-                        if (!ipTriedAndConnected && !userManuallyDisconnected && !preferIpSwitch && targetBtMac.isNotBlank()) {
-                            connectOnceBluetooth(targetBtMac)
+                    } else if (connectionMode == "BT") {
+                        for (mac in buildCandidateBtMacs()) {
+                            if (isConnected || userManuallyDisconnected) break
+                            connectOnceBluetooth(mac)
                         }
                     } else {
-                        if (connectionMode == "BT" && targetBtMac.isNotBlank()) {
-                            connectOnceBluetooth(targetBtMac)
-                        } else if (targetHostIp.isNotBlank()) {
-                            connectOnce(targetHostIp, 3500)
-                        }
+                        connectOnce(targetHostIp, 3000)
                     }
                 }
                 try {
-                    Thread.sleep(if (preferIpSwitch) 600 else 3000)
+                    Thread.sleep(if (preferIpSwitch) 400 else 2500)
                 } catch (_: Exception) {
                 }
             }
             loopRunning = false
-        bgDiscovery.stopClientDiscovery()
+            bgDiscovery.stopClientDiscovery()
         }
     }
 
@@ -310,6 +372,11 @@ class ClientBridgeService : Service() {
             isConnected = true
             activeTransport = "BT"
             connectedHostIp = "BT:$btMac"
+            if (targetBtMac != btMac) {
+                targetBtMac = btMac
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                    .putString("bt_mac", btMac).apply()
+            }
 
             updateForegroundNotification("متصل از طریق بلوتوث مستقیم (وای‌فای آزاد)")
             onStateChanged?.invoke(true, "بلوتوث مستقیم")
@@ -328,7 +395,6 @@ class ClientBridgeService : Service() {
                 onEventReceived?.invoke(json)
             }
         } catch (_: Exception) {
-            onLog?.invoke("تلاش مجدد برای اتصال بلوتوث مستقیم...")
         } finally {
             val wasConnected = isConnected
             val switchingToWifi = preferIpSwitch
@@ -336,7 +402,7 @@ class ClientBridgeService : Service() {
             activeTransport = "NONE"
             disconnectSocket()
             if (!userManuallyDisconnected && !switchingToWifi) {
-                updateForegroundNotification("بلوتوث قطع شد • تلاش خودکار برای اتصال مجدد...")
+                updateForegroundNotification("در حال جستجوی خودکار وای‌فای / هات‌اسپات / بلوتوث...")
                 onStateChanged?.invoke(false, "بلوتوث")
                 if (wasConnected) {
                     showSimpleAlert(401, "قطع ارتباط بلوتوث", "در حال تلاش خودکار برای اتصال مجدد...", "alert_channel", null)
@@ -345,12 +411,69 @@ class ClientBridgeService : Service() {
         }
     }
 
-    private fun connectOnce(hostIp: String, timeoutMs: Int = 3500): Boolean {
+    private fun getWifiGatewayIp(): String {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val gw = wm.dhcpInfo?.gateway ?: 0
+            if (gw != 0) {
+                "${gw and 0xFF}.${gw shr 8 and 0xFF}.${gw shr 16 and 0xFF}.${gw shr 24 and 0xFF}"
+            } else {
+                "192.168.43.1"
+            }
+        } catch (_: Exception) {
+            "192.168.43.1"
+        }
+    }
+
+    private fun buildCandidateIps(primaryIp: String): List<String> {
+        val candidates = LinkedHashSet<String>()
+        val gwIp = getWifiGatewayIp()
+        if (gwIp.isNotBlank() && gwIp != "0.0.0.0") candidates.add(gwIp)
+        if (primaryIp.isNotBlank()) candidates.add(primaryIp)
+        candidates.add("192.168.43.1")
+        candidates.add("192.168.137.1")
+        return candidates.toList()
+    }
+
+    private fun openBoundWifiSocket(ip: String, port: Int, timeoutMs: Int): Socket {
+        val wifiNet = DiscoveryManager.findWifiNetwork(this)
+        val sock = if (wifiNet != null) {
+            try {
+                wifiNet.socketFactory.createSocket()
+            } catch (_: Exception) {
+                Socket().also { s ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        try { wifiNet.bindSocket(s) } catch (_: Exception) {}
+                    }
+                }
+            }
+        } else {
+            Socket()
+        }
+        sock.connect(InetSocketAddress(ip, port), timeoutMs)
+        return sock
+    }
+
+    private fun connectOnce(hostIp: String, timeoutMs: Int = 2500): Boolean {
         var didConnect = false
         try {
             disconnectSocket()
-            val socket = Socket()
-            socket.connect(InetSocketAddress(hostIp, 8888), timeoutMs)
+            val wifiNet = DiscoveryManager.findWifiNetwork(this)
+            // اگر وای‌فای/هات‌اسپات اصلاً روشن یا متصل نیست و IP دستی هم نداریم، سریع به سراغ بلوتوث برو
+            if (wifiNet == null && hostIp.isBlank()) return false
+
+            val candidates = buildCandidateIps(hostIp)
+            var connectedSock: Socket? = null
+            var effectiveIp = hostIp
+            for (candIp in candidates) {
+                try {
+                    connectedSock = openBoundWifiSocket(candIp, 8888, timeoutMs)
+                    effectiveIp = candIp
+                    break
+                } catch (_: Exception) {}
+            }
+            val socket = connectedSock ?: return false
             socket.soTimeout = 30000
             socket.tcpNoDelay = true
             socket.keepAlive = true
@@ -360,11 +483,16 @@ class ClientBridgeService : Service() {
             isConnected = true
             didConnect = true
             activeTransport = "IP"
-            connectedHostIp = hostIp
+            connectedHostIp = effectiveIp
+            if (effectiveIp != targetHostIp) {
+                targetHostIp = effectiveIp
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                    .putString("host_ip", effectiveIp).apply()
+            }
 
-            updateForegroundNotification("متصل روی وای‌فای/هات‌اسپات ($hostIp)")
-            onStateChanged?.invoke(true, "وای‌فای ($hostIp)")
-            onLog?.invoke("سرویس پایدار به $hostIp متصل شد")
+            updateForegroundNotification("متصل روی وای‌فای/هات‌اسپات ($effectiveIp)")
+            onStateChanged?.invoke(true, "وای‌فای ($effectiveIp)")
+            onLog?.invoke("سرویس پایدار به $effectiveIp متصل شد")
 
             sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_SMS").toString())
@@ -378,23 +506,22 @@ class ClientBridgeService : Service() {
                 handleBackgroundEvent(json)
                 onEventReceived?.invoke(json)
             }
-        } catch (e: Exception) {
-            onLog?.invoke("تلاش مجدد برای اتصال به $hostIp...")
+        } catch (_: Exception) {
         } finally {
             val wasConnected = isConnected
             isConnected = false
             activeTransport = "NONE"
             disconnectSocket()
             if (!userManuallyDisconnected) {
-                val hasBtFallback = autoSwitchEnabled && targetBtMac.isNotBlank()
+                val hasBtFallback = autoSwitchEnabled && buildCandidateBtMacs().isNotEmpty()
                 if (hasBtFallback) {
-                    updateForegroundNotification("وای‌فای قطع شد • سوئیچ خودکار به بلوتوث...")
+                    updateForegroundNotification("وای‌فای قطع شد • انتقال خودکار به بلوتوث...")
                     onStateChanged?.invoke(false, hostIp)
                     if (wasConnected) {
-                        onLog?.invoke("وای‌فای/هات‌اسپات قطع شد ← انتقال خودکار به بلوتوث مستقیم...")
+                        onLog?.invoke("وای‌فای/هات‌اسپات قطع شد ← انتقال خودکار به بلوتوث...")
                     }
                 } else {
-                    updateForegroundNotification("اتصال قطع شد • تلاش خودکار برای اتصال مجدد...")
+                    updateForegroundNotification("در حال جستجوی خودکار گوشی اول...")
                     onStateChanged?.invoke(false, hostIp)
                     if (wasConnected) {
                         showSimpleAlert(401, "قطع ارتباط با گوشی اول", "در حال تلاش خودکار برای اتصال مجدد...", "alert_channel", null)
@@ -710,6 +837,97 @@ class ClientBridgeService : Service() {
         nm.notify(102, buildForegroundNotification(text))
     }
 
+    private fun registerOutgoingSmsInterceptor() {
+        try {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            val smsUri = Uri.parse("content://sms")
+            contentResolver.query(
+                smsUri,
+                arrayOf("_id"),
+                "type IN (4, 5, 6)",
+                null,
+                "_id DESC LIMIT 1"
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    lastObservedOutgoingId = c.getLong(0)
+                }
+            }
+
+            outgoingSmsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    super.onChange(selfChange)
+                    thread {
+                        checkAndForwardOutgoingSms()
+                    }
+                }
+            }
+            contentResolver.registerContentObserver(smsUri, true, outgoingSmsObserver!!)
+        } catch (_: Exception) {}
+    }
+
+    private fun checkAndForwardOutgoingSms() {
+        try {
+            if (!isConnected) return
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+            val smsUri = Uri.parse("content://sms")
+            contentResolver.query(
+                smsUri,
+                arrayOf("_id", "address", "body", "date", "type"),
+                "type IN (4, 5, 6)",
+                null,
+                "_id DESC LIMIT 5"
+            )?.use { c ->
+                val cm = ContactsManager(this)
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val addr = c.getString(1) ?: ""
+                    val body = c.getString(2) ?: ""
+                    val date = c.getLong(3)
+
+                    if (id <= lastObservedOutgoingId) continue
+                    if (addr.isBlank() || body.isBlank()) continue
+                    if (System.currentTimeMillis() - date > 60_000L) continue
+
+                    synchronized(forwardedOutgoingIds) {
+                        if (forwardedOutgoingIds.contains(id)) continue
+                        val key = "$addr|$body"
+                        val now = System.currentTimeMillis()
+                        if (key == lastForwardedOutKey && (now - lastForwardedOutTime) < 15_000L) {
+                            forwardedOutgoingIds.add(id)
+                            if (id > lastObservedOutgoingId) lastObservedOutgoingId = id
+                            continue
+                        }
+                        forwardedOutgoingIds.add(id)
+                        lastForwardedOutKey = key
+                        lastForwardedOutTime = now
+                        if (id > lastObservedOutgoingId) lastObservedOutgoingId = id
+                    }
+
+                    val cmd = JSONObject().apply {
+                        put("type", "CMD_SEND_SMS")
+                        put("to", addr)
+                        put("body", body)
+                    }.toString()
+                    sendEncryptedInternal(cmd)
+
+                    val displayName = cm.resolveName(addr)
+                    onLog?.invoke("پیامک خروجی اپ پیامک گوشی به $displayName از طریق گوشی اول ارسال شد ✅")
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(
+                            applicationContext,
+                            "✅ پیامک به $displayName از طریق گوشی اول ارسال شد",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
         loopRunning = false
         bgDiscovery.stopClientDiscovery()
@@ -717,6 +935,7 @@ class ClientBridgeService : Service() {
         isRunning = false
         disconnectSocket()
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        try { outgoingSmsObserver?.let { contentResolver.unregisterContentObserver(it) } } catch (_: Exception) {}
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
         instance = null
         super.onDestroy()
