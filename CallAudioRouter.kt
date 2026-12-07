@@ -3,7 +3,6 @@ package com.bridge.itell
 import android.content.Context
 import android.media.*
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -15,131 +14,13 @@ import java.nio.ByteBuffer
 import java.util.TreeMap
 import kotlin.concurrent.thread
 import kotlin.math.abs
-import kotlin.math.sqrt
 
 /**
- * حذف‌کننده اکوی نرم‌افزاری (NLMS دو‌مسیره + تشخیص هم‌صحبتی Geigel)
- * - سیگنال مرجع: صدایی که همین گوشی از طرف مقابل پخش می‌کند
- * - هر فریم ۲۰ میلی‌ثانیه (۱۶۰ نمونه در ۸kHz)
- */
-class EchoCanceller(private val taps: Int) {
-    private companion object {
-        const val RING = 16384
-        const val MASK = RING - 1
-        const val FRAME = 160
-        const val MU = 0.4f
-        const val GEIGEL = 0.9f
-        const val HANG_SAMPLES = 1200
-        const val MIN_POWER = 500000f
-    }
-
-    private val ring = FloatArray(RING)
-    @Volatile private var writePos = 0L
-    private val wf = FloatArray(taps)
-    private val wb = FloatArray(taps)
-    private val win = FloatArray(taps + FRAME)
-    private var hang = 0
-
-    /** صدای پخش‌شده (مرجع) را ثبت می‌کند. از ترد پخش صدا صدا زده می‌شود. */
-    fun pushReference(pcm: ByteArray, off: Int, len: Int) {
-        var pos = writePos
-        var i = off
-        while (i + 1 < off + len) {
-            val s = (pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)
-            ring[(pos and MASK.toLong()).toInt()] = s.toFloat()
-            pos++
-            i += 2
-        }
-        writePos = pos
-    }
-
-    /** یک فریم ۳۲۰ بایتی میکروفون را درجا پردازش می‌کند. */
-    fun process(pcm: ByteArray, len: Int) {
-        if (len != FRAME * 2) return
-        val p = writePos
-        if (p < (taps + FRAME).toLong()) return
-
-        val total = taps + FRAME - 1
-        val startPos = p - FRAME - taps + 1
-        var maxRef = 0f
-        for (j in 0 until total) {
-            val v = ring[((startPos + j) and MASK.toLong()).toInt()]
-            win[j] = v
-            val a = abs(v)
-            if (a > maxRef) maxRef = a
-        }
-
-        var pw = 0f
-        for (j in 0 until taps) pw += win[j] * win[j]
-
-        var em = 0f
-        var ef2 = 0f
-        var eb2 = 0f
-
-        for (i in 0 until FRAME) {
-            val base = taps - 1 + i
-            var yf = 0f
-            var yb = 0f
-            var k = 0
-            while (k < taps) {
-                val x = win[base - k]
-                yf += wf[k] * x
-                yb += wb[k] * x
-                k++
-            }
-
-            val s = ((pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xFF)).toFloat()
-            val ef = s - yf
-            val eb = s - yb
-
-            if (abs(s) > GEIGEL * maxRef) hang = HANG_SAMPLES
-            if (hang > 0) {
-                hang--
-            } else if (pw > MIN_POWER) {
-                val g = MU * eb / (pw + 1000f)
-                var m = 0
-                while (m < taps) {
-                    wb[m] += g * win[base - m]
-                    m++
-                }
-            }
-
-            em += s * s
-            ef2 += ef * ef
-            eb2 += eb * eb
-
-            var o = ef.toInt()
-            if (o > 32767) o = 32767
-            if (o < -32768) o = -32768
-            pcm[2 * i] = (o and 0xFF).toByte()
-            pcm[2 * i + 1] = ((o shr 8) and 0xFF).toByte()
-
-            if (i + 1 < FRAME) {
-                val add = win[taps + i]
-                val sub = win[i]
-                pw += add * add - sub * sub
-                if (pw < 0f) pw = 0f
-            }
-        }
-
-        if (eb2 < 0.7f * ef2 && em > 100000f) {
-            System.arraycopy(wb, 0, wf, 0, taps)
-        } else if (eb2 > 2f * ef2) {
-            System.arraycopy(wf, 0, wb, 0, taps)
-        }
-    }
-}
-
-/**
- * Samen Pro v11.1 - موتور صدای مکالمه (نسخه ضد اکو)
- *
- * اصلاحات این نسخه:
- * 1) میزبان روت: فقط از VOICE_DOWNLINK ضبط می‌شود (صدای طرف مقابل، بدون صدای خودِ شما)؛
- *    در صورت نبودن، VOICE_CALL با حذف اکوی نرم‌افزاری استفاده می‌شود
- * 2) حذف اکوی نرم‌افزاری روی گوشی دوم (S26) علاوه بر AEC خود اندروید
- * 3) کنترل تأخیر: صفِ پخش محدود + کوچک بودن بافر سوکت (دیگر تأخیر در طول مکالمه جمع نمی‌شود)
- * 4) همگام‌سازی مجدد شماره‌ی بسته‌ها (قبلاً اگر یک طرف ریست می‌شد، صدا یک‌طرفه می‌ماند)
- * 5) حذف نویزگیت و کاهش‌دهنده‌ی تند صدا که باعث بریده‌بریده شدن صدا می‌شد
+ * Samen Pro v11.3 - Hardware AEC + NoiseSuppressor + VOICE_COMMUNICATION Full-Duplex Engine
+ * - 16000Hz Wideband VoIP rate (640 bytes / 20ms) so hardware AcousticEchoCanceler & NoiseSuppressor engage properly
+ * - Client (S26 Ultra): VOICE_COMMUNICATION + Hardware AEC + NS (AGC disabled to stop echo pumping) + clean AudioTrack session
+ * - Host (Rooted J2): Prefers VOICE_DOWNLINK (pure caller voice), automatically enables AEC + NS + Smooth Anti-Echo
+ *   whenever VOICE_CALL or VOICE_COMMUNICATION is used
  */
 class CallAudioRouter(
     private val context: Context,
@@ -153,15 +34,10 @@ class CallAudioRouter(
         const val ROUTE_SPEAKER = 1
         const val ROUTE_BLUETOOTH = 2
 
-        const val ECHO_AUTO = 0
-        const val ECHO_STRONG = 1
-        const val ECHO_OFF = 2
-
         private const val MAGIC_HEADER = 0x534D4E39 // "SMN9"
         private const val HEADER_BYTES = 12
-        private const val SAMPLE_RATE = 8000
-        private const val FRAME_BYTES = 320 // 20ms @ 8kHz 16-bit mono
-        private const val MAX_QUEUED_SAMPLES = 480 // حداکثر ۶۰ میلی‌ثانیه صدا در صف پخش
+        private const val SAMPLE_RATE = 16000 // نرخ استاندارد VoIP برای عملکرد دقیق AEC و NoiseSuppressor سخت‌افزاری
+        private const val FRAME_BYTES = 640   // 20ms @ 16kHz 16-bit mono
     }
 
     @Volatile private var isStreaming = false
@@ -177,7 +53,7 @@ class CallAudioRouter(
 
     @Volatile private var lastDownlinkSpeechMs: Long = 0L
     @Volatile private var downlinkEnergyRms: Int = 0
-    @Volatile private var samplesWritten: Long = 0L
+    private var smoothDuckGain: Float = 1.0f
 
     private var sharedSocket: DatagramSocket? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -186,18 +62,12 @@ class CallAudioRouter(
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    private val echoMode: Int = try {
-        context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("echo_mode", ECHO_AUTO)
-    } catch (_: Exception) { ECHO_AUTO }
-
-    private val echoCanceller = EchoCanceller(if (isHostMode) 1024 else 1536)
-    @Volatile private var swAecActive = false
-    private var suppressGain = 1.0f
-
     fun startCallBridge() {
         if (isStreaming) return
         isStreaming = true
-        samplesWritten = 0L
+        smoothDuckGain = 1.0f
+        lastDownlinkSpeechMs = 0L
+        downlinkEnergyRms = 0
 
         if (initialRemoteIp.isNotBlank() && initialRemoteIp != "0.0.0.0") {
             try {
@@ -240,8 +110,6 @@ class CallAudioRouter(
             sharedSocket = DatagramSocket(null).apply {
                 reuseAddress = true
                 trafficClass = 0xB8
-                // بافر کوچک: بسته‌های کهنه جمع نمی‌شوند و تأخیر/اکو بالا نمی‌رود
-                try { receiveBufferSize = 8192 } catch (_: Exception) {}
                 bind(InetSocketAddress(udpPort))
                 soTimeout = 1000
             }
@@ -332,13 +200,14 @@ class CallAudioRouter(
         setAudioRoute(if (enabled) ROUTE_SPEAKER else ROUTE_EARPIECE)
     }
 
-    /** منبع ضبطی که واقعاً باز شد را همراه با خودِ recorder برمی‌گرداند. */
-    private fun createBestRecorder(hasRoot: Boolean, minRecBuf: Int): Pair<AudioRecord, Int>? {
-        val candidates = if (hasRoot) {
+    private data class RecorderResult(val recorder: AudioRecord, val source: Int)
+
+    private fun createBestRecorder(hasRoot: Boolean, minRecBuf: Int): RecorderResult? {
+        val candidates = if (isHostMode && hasRoot) {
             intArrayOf(
                 MediaRecorder.AudioSource.VOICE_DOWNLINK,
-                MediaRecorder.AudioSource.VOICE_CALL,
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.VOICE_CALL
             )
         } else {
             intArrayOf(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
@@ -351,7 +220,7 @@ class CallAudioRouter(
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minRecBuf
                 )
                 if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                    return Pair(rec, src)
+                    return RecorderResult(rec, src)
                 } else {
                     rec.release()
                 }
@@ -360,51 +229,53 @@ class CallAudioRouter(
         return null
     }
 
-    private fun applyGain(pcm: ByteArray, len: Int, gain: Float) {
-        if (gain == 1.0f) return
+    private fun applySmoothAntiEcho(pcm: ByteArray, len: Int, baseGain: Float, isPureDownlink: Boolean) {
+        val now = System.currentTimeMillis()
+        val timeSinceDownlink = now - lastDownlinkSpeechMs
+        val rxRms = downlinkEnergyRms
+
+        val targetDuck = when {
+            // اگر روی J2 خروجی خالص VOICE_DOWNLINK داریم، نیازی به سرکوب شدید نیست
+            isHostMode && isPureDownlink -> 1.0f
+            isHostMode -> {
+                when {
+                    timeSinceDownlink < 260L && rxRms > 180 -> 0.04f
+                    timeSinceDownlink < 360L && rxRms > 180 -> 0.30f
+                    else -> 1.0f
+                }
+            }
+            else -> {
+                // روی S26 Ultra، AEC سخت‌افزاری فعال است؛ فقط در حالت بلندگو کمک نرم انجام می‌شود
+                when {
+                    currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 180L && rxRms > 320 -> 0.15f
+                    else -> 1.0f
+                }
+            }
+        }
+
+        val coeff = if (targetDuck < smoothDuckGain) 0.08f else 0.015f
+
         var i = 0
         while (i + 1 < len) {
+            smoothDuckGain += (targetDuck - smoothDuckGain) * coeff
+            val effectiveGain = baseGain * smoothDuckGain
+
             val lo = pcm[i].toInt() and 0xFF
             val hi = pcm[i + 1].toInt()
-            val sample = (hi shl 8) or lo
-            var scaled = (sample * gain).toInt()
-            if (scaled > 29000) scaled = 29000 + ((scaled - 29000) / 4)
-            if (scaled < -29000) scaled = -29000 + ((scaled + 29000) / 4)
-            scaled = scaled.coerceIn(-32767, 32767)
-            pcm[i] = (scaled and 0xFF).toByte()
-            pcm[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+            var sample = (hi shl 8) or lo
+
+            if (abs(sample) < 50) {
+                sample = 0
+            } else if (effectiveGain != 1.0f) {
+                var scaled = (sample * effectiveGain).toInt()
+                if (scaled > 29000) scaled = 29000 + ((scaled - 29000) / 4)
+                if (scaled < -29000) scaled = -29000 + ((scaled + 29000) / 4)
+                sample = scaled.coerceIn(-32767, 32767)
+            }
+
+            pcm[i] = (sample and 0xFF).toByte()
+            pcm[i + 1] = ((sample shr 8) and 0xFF).toByte()
             i += 2
-        }
-    }
-
-    /**
-     * سرکوب نرم اکوی باقی‌مانده: وقتی طرف مقابل در حال صحبت است و انرژی میکروفون
-     * خیلی کمتر از آن است، احتمالاً فقط اکو است. تغییر بهره به‌صورت تدریجی انجام می‌شود (بدون تق‌تق).
-     */
-    private fun applyResidualSuppressor(pcm: ByteArray, len: Int) {
-        val now = System.currentTimeMillis()
-        val farActive = (now - lastDownlinkSpeechMs) < 250L && downlinkEnergyRms > 600
-        val outRms = computeFrameRms(pcm, 0, len)
-        val strong = echoMode == ECHO_STRONG
-        val ratio = if (strong) 0.45f else 0.25f
-        val floor = if (strong) 0.15f else 0.35f
-        val target = if (farActive && outRms < downlinkEnergyRms * ratio) floor else 1.0f
-        val start = suppressGain
-        val end = start + (target - start) * 0.5f
-        suppressGain = end
-        if (start >= 0.999f && end >= 0.999f) return
-
-        val samples = len / 2
-        var i = 0
-        while (i < samples) {
-            val g = start + (end - start) * (i.toFloat() / samples)
-            val lo = pcm[2 * i].toInt() and 0xFF
-            val hi = pcm[2 * i + 1].toInt()
-            val s = ((hi shl 8) or lo)
-            val o = (s * g).toInt().coerceIn(-32768, 32767)
-            pcm[2 * i] = (o and 0xFF).toByte()
-            pcm[2 * i + 1] = ((o shr 8) and 0xFF).toByte()
-            i++
         }
     }
 
@@ -421,54 +292,30 @@ class CallAudioRouter(
             i += 2
         }
         if (count == 0) return 0
-        return sqrt((sumSq / count).toDouble()).toInt()
+        return kotlin.math.sqrt((sumSq / count).toDouble()).toInt()
     }
 
     private fun startUplink(hasRoot: Boolean) = thread(name = "SamenVoiceTx", priority = Thread.MAX_PRIORITY) {
         var recorder: AudioRecord? = null
         var aec: AcousticEchoCanceler? = null
         var ns: NoiseSuppressor? = null
-        var agc: AutomaticGainControl? = null
         try {
             val minRecBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(FRAME_BYTES * 2)
 
             val created = createBestRecorder(hasRoot, minRecBuf) ?: return@thread
-            recorder = created.first
-            val source = created.second
+            recorder = created.recorder
+            val isPureDownlink = (created.source == MediaRecorder.AudioSource.VOICE_DOWNLINK)
 
-            // VOICE_DOWNLINK فقط صدای طرف مقابل است؛ هیچ مسیر اکویی ندارد و نباید پردازش شود
-            val cleanDownlink = isHostMode && source == MediaRecorder.AudioSource.VOICE_DOWNLINK
-            val sourceHasEffects = source == MediaRecorder.AudioSource.VOICE_COMMUNICATION ||
-                    source == MediaRecorder.AudioSource.MIC
-
-            var platformAecOn = false
-            if (!cleanDownlink && sourceHasEffects) {
-                try {
-                    if (AcousticEchoCanceler.isAvailable()) {
-                        aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
-                        platformAecOn = aec?.enabled == true
-                    }
-                } catch (_: Exception) {}
-                try {
-                    if (NoiseSuppressor.isAvailable()) {
-                        ns = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
-                    }
-                } catch (_: Exception) {}
-                // AGC عمداً خاموش است: با تقویت ناگهانی اکوی ضعیف باعث شنیده شدن اکو می‌شد
-                if (echoMode == ECHO_OFF && AutomaticGainControl.isAvailable()) {
-                    try { agc = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = false } } catch (_: Exception) {}
+            // فعال‌سازی AcousticEchoCanceler و NoiseSuppressor (حذف AGC برای جلوگیری از تقویت اکو در سکوت)
+            if (!isPureDownlink) {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
                 }
-            }
-
-            // تصمیم‌گیری برای حذف‌کننده نرم‌افزاری
-            swAecActive = when {
-                echoMode == ECHO_OFF -> false
-                cleanDownlink -> false
-                echoMode == ECHO_STRONG -> true
-                !isHostMode -> true // گوشی دوم: همیشه روشن (بلندگو/گوشی ← میکروفون)
-                else -> true        // میزبان با VOICE_CALL یا میکروفون
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                }
             }
 
             val pcmFrame = ByteArray(FRAME_BYTES)
@@ -476,7 +323,7 @@ class CallAudioRouter(
             val headerWrapper = ByteBuffer.wrap(packetBuf)
             var seqNum = 0
 
-            val uplinkGain = if (isHostMode && !hasRoot) 2.15f else 1.0f
+            val uplinkGain = if (isHostMode && !hasRoot) 1.9f else 1.0f
 
             recorder.startRecording()
 
@@ -487,11 +334,6 @@ class CallAudioRouter(
                     if (r > 0) totalRead += r else break
                 }
                 if (!isStreaming) break
-                if (totalRead < FRAME_BYTES) {
-                    // خطای خواندن؛ فریم ناقص ارسال نمی‌شود (باعث خرخر/اکو می‌شد)
-                    try { Thread.sleep(5) } catch (_: Exception) {}
-                    continue
-                }
                 val targetAddr = learnedRemoteAddress ?: continue
 
                 headerWrapper.clear()
@@ -502,11 +344,7 @@ class CallAudioRouter(
                 if (isMuted) {
                     java.util.Arrays.fill(packetBuf, HEADER_BYTES, HEADER_BYTES + FRAME_BYTES, 0.toByte())
                 } else {
-                    if (swAecActive) {
-                        echoCanceller.process(pcmFrame, FRAME_BYTES)
-                        applyResidualSuppressor(pcmFrame, FRAME_BYTES)
-                    }
-                    applyGain(pcmFrame, FRAME_BYTES, uplinkGain)
+                    applySmoothAntiEcho(pcmFrame, FRAME_BYTES, uplinkGain, isPureDownlink)
                     System.arraycopy(pcmFrame, 0, packetBuf, HEADER_BYTES, FRAME_BYTES)
                 }
 
@@ -519,64 +357,39 @@ class CallAudioRouter(
         } finally {
             try { aec?.release() } catch (_: Exception) {}
             try { ns?.release() } catch (_: Exception) {}
-            try { agc?.release() } catch (_: Exception) {}
             try { recorder?.stop() } catch (_: Exception) {}
             try { recorder?.release() } catch (_: Exception) {}
         }
     }
 
-    private fun buildPlayer(): AudioTrack {
-        val minPlayBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
-        )
-        val bufSize = maxOf(minPlayBuf, FRAME_BYTES * 5)
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        val fmt = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setSampleRate(SAMPLE_RATE)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioTrack.Builder()
-                .setAudioAttributes(attrs)
-                .setAudioFormat(fmt)
-                .setBufferSizeInBytes(bufSize)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                .build()
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            AudioTrack(attrs, fmt, bufSize, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE)
-        } else {
-            @Suppress("DEPRECATION")
-            AudioTrack(
-                AudioManager.STREAM_VOICE_CALL, SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                bufSize, AudioTrack.MODE_STREAM
-            )
-        }
-    }
-
-    /** یک فریم را پخش می‌کند؛ اگر صف پخش از حد مجاز بیشتر شده باشد فریم دور ریخته می‌شود تا تأخیر جمع نشود. */
-    private fun playFrame(player: AudioTrack, frame: ByteArray) {
-        try {
-            val head = player.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-            val queued = (samplesWritten and 0xFFFFFFFFL) - head
-            if (head > 0L && queued in (MAX_QUEUED_SAMPLES.toLong() + 1)..40000L) {
-                return // خیلی عقب هستیم؛ این فریم را رد می‌کنیم
-            }
-        } catch (_: Exception) {}
-        player.write(frame, 0, frame.size)
-        samplesWritten += (frame.size / 2)
-        echoCanceller.pushReference(frame, 0, frame.size)
-    }
-
     private fun startDownlinkWithJitterBuffer() = thread(name = "SamenVoiceRx", priority = Thread.MAX_PRIORITY) {
         var player: AudioTrack? = null
         try {
-            player = buildPlayer()
+            val minPlayBuf = AudioTrack.getMinBufferSize(
+                SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(FRAME_BYTES * 2)
+
+            // استفاده از AUDIO_SESSION_ID_GENERATE به همراه USAGE_VOICE_COMMUNICATION
+            // تا AEC سخت‌افزاری سیستم‌عامل (مثل WebRTC) مرجع پخش را دقیق بشناسد
+            player = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val fmt = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                AudioTrack(attrs, fmt, minPlayBuf, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE)
+            } else {
+                @Suppress("DEPRECATION")
+                AudioTrack(
+                    AudioManager.STREAM_VOICE_CALL, SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    minPlayBuf, AudioTrack.MODE_STREAM
+                )
+            }
 
             val rxBuf = ByteArray(HEADER_BYTES + FRAME_BYTES + 64)
             val packet = DatagramPacket(rxBuf, rxBuf.size)
@@ -587,7 +400,6 @@ class CallAudioRouter(
             player.play()
 
             while (isStreaming) {
-                packet.setLength(rxBuf.size)
                 try {
                     sharedSocket?.receive(packet) ?: break
                 } catch (_: java.net.SocketTimeoutException) {
@@ -617,15 +429,10 @@ class CallAudioRouter(
 
                         val rms = computeFrameRms(payload, 0, FRAME_BYTES)
                         downlinkEnergyRms = rms
-                        if (rms > 240) {
+                        if (rms > 180) {
                             lastDownlinkSpeechMs = now
                         }
 
-                        // اگر طرف مقابل بریج را ریست کرده (شماره‌ی بسته از صفر شروع شده)، دوباره همگام شو
-                        if (nextExpectedSeq != -1 && seq < nextExpectedSeq - 50) {
-                            jitterBuffer.clear()
-                            nextExpectedSeq = seq
-                        }
                         if (nextExpectedSeq == -1) {
                             nextExpectedSeq = seq
                         }
@@ -633,22 +440,23 @@ class CallAudioRouter(
                             jitterBuffer[seq] = payload
                         }
 
-                        // بافر کوتاه ۱ فریمی (۲۰ms)
                         while (jitterBuffer.size > 1) {
                             val oldestEntry = jitterBuffer.pollFirstEntry() ?: break
                             if (oldestEntry.key > nextExpectedSeq) {
                                 lostPacketsCount += (oldestEntry.key - nextExpectedSeq)
                             }
-                            playFrame(player, oldestEntry.value)
+                            player.write(oldestEntry.value, 0, oldestEntry.value.size)
                             nextExpectedSeq = oldestEntry.key + 1
                         }
 
                         while (jitterBuffer.containsKey(nextExpectedSeq)) {
                             val frame = jitterBuffer.remove(nextExpectedSeq) ?: break
-                            playFrame(player, frame)
+                            player.write(frame, 0, frame.size)
                             nextExpectedSeq++
                         }
                     }
+                } else if (packet.length > 0) {
+                    player.write(packet.data, 0, packet.length)
                 }
             }
         } catch (_: Exception) {
@@ -699,7 +507,6 @@ class CallAudioRouter(
                     audioManager.stopBluetoothSco()
                     audioManager.isBluetoothScoOn = false
                 }
-                @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = false
             }
             audioManager.mode = AudioManager.MODE_NORMAL
