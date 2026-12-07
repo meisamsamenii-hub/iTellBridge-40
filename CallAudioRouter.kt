@@ -34,6 +34,10 @@ class CallAudioRouter(
         const val ROUTE_SPEAKER = 1
         const val ROUTE_BLUETOOTH = 2
 
+        const val ECHO_OFF = 0
+        const val ECHO_AUTO = 1
+        const val ECHO_STRONG = 2
+
         private const val MAGIC_HEADER = 0x534D4E39 // "SMN9"
         private const val HEADER_BYTES = 12
         private const val SAMPLE_RATE = 16000 // نرخ استاندارد VoIP برای عملکرد دقیق AEC و NoiseSuppressor سخت‌افزاری
@@ -43,6 +47,7 @@ class CallAudioRouter(
     @Volatile private var isStreaming = false
     @Volatile var isMuted = false
     @Volatile var currentRoute = ROUTE_EARPIECE
+    @Volatile var echoMode: Int = ECHO_AUTO
     @Volatile private var learnedRemoteAddress: InetAddress? = null
     @Volatile private var learnedRemotePort: Int = udpPort
 
@@ -200,6 +205,10 @@ class CallAudioRouter(
         setAudioRoute(if (enabled) ROUTE_SPEAKER else ROUTE_EARPIECE)
     }
 
+    fun setEchoMode(mode: Int) {
+        echoMode = mode
+    }
+
     private data class RecorderResult(val recorder: AudioRecord, val source: Int)
 
     private fun createBestRecorder(hasRoot: Boolean, minRecBuf: Int): RecorderResult? {
@@ -235,18 +244,21 @@ class CallAudioRouter(
         val rxRms = downlinkEnergyRms
 
         val targetDuck = when {
-            // اگر روی J2 خروجی خالص VOICE_DOWNLINK داریم، نیازی به سرکوب شدید نیست
-            isHostMode && isPureDownlink -> 1.0f
+            echoMode == ECHO_OFF -> 1.0f
+            isHostMode && isPureDownlink && echoMode != ECHO_STRONG -> 1.0f
             isHostMode -> {
+                val holdMs = if (echoMode == ECHO_STRONG) 380L else 260L
+                val duckVal = if (echoMode == ECHO_STRONG) 0.01f else 0.04f
                 when {
-                    timeSinceDownlink < 260L && rxRms > 180 -> 0.04f
-                    timeSinceDownlink < 360L && rxRms > 180 -> 0.30f
+                    timeSinceDownlink < holdMs && rxRms > 160 -> duckVal
+                    timeSinceDownlink < (holdMs + 100L) && rxRms > 160 -> 0.25f
                     else -> 1.0f
                 }
             }
             else -> {
-                // روی S26 Ultra، AEC سخت‌افزاری فعال است؛ فقط در حالت بلندگو کمک نرم انجام می‌شود
+                // روی S26 Ultra، AEC سخت‌افزاری فعال است؛ در حالت بلندگو یا ECHO_STRONG کمک نرم انجام می‌شود
                 when {
+                    echoMode == ECHO_STRONG && timeSinceDownlink < 240L && rxRms > 220 -> 0.05f
                     currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 180L && rxRms > 320 -> 0.15f
                     else -> 1.0f
                 }
