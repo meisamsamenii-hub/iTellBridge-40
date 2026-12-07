@@ -1,7 +1,15 @@
 package com.bridge.itell
 
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.*
+import android.os.Handler
+import android.os.Looper
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.net.wifi.WifiManager
@@ -69,6 +77,10 @@ class CallAudioRouter(
     private var wifiLock: WifiManager.WifiLock? = null
     private var prevHostVoiceVolume: Int = -1
     private var rootAudioInjected: Boolean = false
+    private var lastNonBluetoothRoute: Int = ROUTE_EARPIECE
+    private var bridgeStartTimeMs: Long = 0L
+    private var btAudioDeviceCallback: AudioDeviceCallback? = null
+    private var btStateReceiver: BroadcastReceiver? = null
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -119,7 +131,14 @@ class CallAudioRouter(
                 } catch (_: Exception) {}
             }
         } else {
-            setAudioRoute(ROUTE_EARPIECE)
+            bridgeStartTimeMs = System.currentTimeMillis()
+            lastNonBluetoothRoute = ROUTE_EARPIECE
+            if (isBluetoothHeadsetConnected()) {
+                setAudioRoute(ROUTE_BLUETOOTH)
+            } else {
+                setAudioRoute(ROUTE_EARPIECE)
+            }
+            registerBluetoothAutoSwitch()
         }
 
         try {
@@ -168,14 +187,27 @@ class CallAudioRouter(
     }
 
     fun setAudioRoute(route: Int) {
-        currentRoute = route
+        val effectiveRoute = if (
+            !isHostMode &&
+            route == ROUTE_EARPIECE &&
+            (System.currentTimeMillis() - bridgeStartTimeMs) < 1200L &&
+            isBluetoothHeadsetConnected()
+        ) {
+            ROUTE_BLUETOOTH
+        } else {
+            route
+        }
+        if (effectiveRoute != ROUTE_BLUETOOTH) {
+            lastNonBluetoothRoute = effectiveRoute
+        }
+        currentRoute = effectiveRoute
         try {
             if (!isHostMode) {
                 audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = audioManager.availableCommunicationDevices
-                val targetDevice = when (route) {
+                val targetDevice = when (effectiveRoute) {
                     ROUTE_SPEAKER -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     ROUTE_BLUETOOTH -> devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
@@ -187,11 +219,11 @@ class CallAudioRouter(
                 } else {
                     audioManager.clearCommunicationDevice()
                     @Suppress("DEPRECATION")
-                    audioManager.isSpeakerphoneOn = (route == ROUTE_SPEAKER)
+                    audioManager.isSpeakerphoneOn = (effectiveRoute == ROUTE_SPEAKER)
                 }
             } else {
                 @Suppress("DEPRECATION")
-                when (route) {
+                when (effectiveRoute) {
                     ROUTE_SPEAKER -> {
                         if (audioManager.isBluetoothScoOn) {
                             audioManager.stopBluetoothSco()
@@ -214,6 +246,134 @@ class CallAudioRouter(
                 }
             }
         } catch (_: Exception) {}
+    }
+
+
+    private fun isBluetoothHeadsetConnected(): Boolean {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val hasCommBt = audioManager.availableCommunicationDevices.any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                if (hasCommBt) return true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val hasOutBt = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+                if (hasOutBt) return true
+            }
+            @Suppress("DEPRECATION")
+            val adapter = BluetoothAdapter.getDefaultAdapter()
+            if (adapter != null && adapter.isEnabled) {
+                if (adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED) {
+                    return true
+                }
+            }
+        } catch (_: Exception) {}
+        return false
+    }
+
+    private fun registerBluetoothAutoSwitch() {
+        unregisterBluetoothAutoSwitch()
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val cb = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                        if (!isStreaming || isHostMode) return
+                        val btAdded = addedDevices?.any {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        } == true
+                        if (btAdded && currentRoute != ROUTE_BLUETOOTH) {
+                            mainHandler.postDelayed({
+                                if (isStreaming && isBluetoothHeadsetConnected()) {
+                                    setAudioRoute(ROUTE_BLUETOOTH)
+                                }
+                            }, 350L)
+                        }
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                        if (!isStreaming || isHostMode) return
+                        val btRemoved = removedDevices?.any {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        } == true
+                        if (btRemoved && currentRoute == ROUTE_BLUETOOTH && !isBluetoothHeadsetConnected()) {
+                            mainHandler.post {
+                                if (isStreaming) {
+                                    setAudioRoute(lastNonBluetoothRoute)
+                                }
+                            }
+                        }
+                    }
+                }
+                audioManager.registerAudioDeviceCallback(cb, mainHandler)
+                btAudioDeviceCallback = cb
+            } catch (_: Exception) {}
+        }
+
+        try {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (!isStreaming || isHostMode || intent == null) return
+                    when (intent.action) {
+                        BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                            val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED)
+                            if (state == BluetoothProfile.STATE_CONNECTED) {
+                                mainHandler.postDelayed({
+                                    if (isStreaming) setAudioRoute(ROUTE_BLUETOOTH)
+                                }, 400L)
+                            } else if (state == BluetoothProfile.STATE_DISCONNECTED && currentRoute == ROUTE_BLUETOOTH) {
+                                mainHandler.post {
+                                    if (isStreaming && !isBluetoothHeadsetConnected()) {
+                                        setAudioRoute(lastNonBluetoothRoute)
+                                    }
+                                }
+                            }
+                        }
+                        BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                            val btState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.STATE_OFF)
+                            if (btState == BluetoothAdapter.STATE_OFF && currentRoute == ROUTE_BLUETOOTH) {
+                                mainHandler.post {
+                                    if (isStreaming) setAudioRoute(lastNonBluetoothRoute)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+                addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+            btStateReceiver = receiver
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterBluetoothAutoSwitch() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                btAudioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+            } catch (_: Exception) {}
+            btAudioDeviceCallback = null
+        }
+        try {
+            btStateReceiver?.let { context.unregisterReceiver(it) }
+        } catch (_: Exception) {}
+        btStateReceiver = null
     }
 
     fun setSpeaker(enabled: Boolean) {
@@ -515,6 +675,7 @@ class CallAudioRouter(
 
     fun stopCallBridge() {
         isStreaming = false
+        unregisterBluetoothAutoSwitch()
         try { sharedSocket?.close() } catch (_: Exception) {}
         sharedSocket = null
         try {
