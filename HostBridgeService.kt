@@ -961,8 +961,14 @@ class HostBridgeService : Service() {
         }
 
         if (answered) {
-            onHostLog?.invoke("تماس پاسخ داده شد (هدایت صدا به هندزفری بلوتوثی)")
-            Handler(Looper.getMainLooper()).postDelayed({ routeCallToBluetoothHeadset() }, 600)
+            if (callAudioRouter == null) {
+                onHostLog?.invoke("تماس پاسخ داده شد (هدایت صدا به هندزفری بلوتوثی)")
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (callAudioRouter == null) routeCallToBluetoothHeadset()
+                }, 600)
+            } else {
+                onHostLog?.invoke("تماس پاسخ داده شد (کانال صوتی وای‌فای/هات‌اسپات فعال است)")
+            }
         }
     }
 
@@ -1028,6 +1034,8 @@ class HostBridgeService : Service() {
         }
 
         if (ended) {
+            callAudioRouter?.stopCallBridge()
+            callAudioRouter = null
             onHostLog?.invoke("تماس از گوشی دوم قطع شد.")
         }
     }

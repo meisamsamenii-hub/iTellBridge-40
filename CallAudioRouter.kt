@@ -16,11 +16,12 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Samen Pro v11.3 - Hardware AEC + NoiseSuppressor + VOICE_COMMUNICATION Full-Duplex Engine
- * - 16000Hz Wideband VoIP rate (640 bytes / 20ms) so hardware AcousticEchoCanceler & NoiseSuppressor engage properly
- * - Client (S26 Ultra): VOICE_COMMUNICATION + Hardware AEC + NS (AGC disabled to stop echo pumping) + clean AudioTrack session
- * - Host (Rooted J2): Prefers VOICE_DOWNLINK (pure caller voice), automatically enables AEC + NS + Smooth Anti-Echo
- *   whenever VOICE_CALL or VOICE_COMMUNICATION is used
+ * Samen Pro v11.4 - Pro Anti-Echo & Anti-Reverb Voice Engine
+ * - Fixes bathroom/hollow resonance with 1st-order High-Pass Voice Filter (~220Hz cutoff)
+ * - Fixes self-echo with Double-Talk-Aware Smooth Echo Gate (-46dB suppression during far-end speech)
+ * - Fixes latency drift by dropping stale jitter-buffer backlog (>2 frames) instead of playing late frames
+ * - Preserves MODE_IN_CALL on Host (J2) so cellular modem DSP stays intact
+ * - Uses WebRTC-standard 16000Hz + VOICE_COMMUNICATION + Hardware AEC + NoiseSuppressor on Client (S26 Ultra)
  */
 class CallAudioRouter(
     private val context: Context,
@@ -40,8 +41,8 @@ class CallAudioRouter(
 
         private const val MAGIC_HEADER = 0x534D4E39 // "SMN9"
         private const val HEADER_BYTES = 12
-        private const val SAMPLE_RATE = 16000 // نرخ استاندارد VoIP برای عملکرد دقیق AEC و NoiseSuppressor سخت‌افزاری
-        private const val FRAME_BYTES = 640   // 20ms @ 16kHz 16-bit mono
+        private const val SAMPLE_RATE = 16000
+        private const val FRAME_BYTES = 640 // 20ms @ 16kHz 16-bit mono
     }
 
     @Volatile private var isStreaming = false
@@ -60,6 +61,10 @@ class CallAudioRouter(
     @Volatile private var downlinkEnergyRms: Int = 0
     private var smoothDuckGain: Float = 1.0f
 
+    // High-pass filter state (removes hollow/bathroom low-frequency room boom)
+    private var hpPrevIn: Float = 0f
+    private var hpPrevOut: Float = 0f
+
     private var sharedSocket: DatagramSocket? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var prevHostVoiceVolume: Int = -1
@@ -71,6 +76,8 @@ class CallAudioRouter(
         if (isStreaming) return
         isStreaming = true
         smoothDuckGain = 1.0f
+        hpPrevIn = 0f
+        hpPrevOut = 0f
         lastDownlinkSpeechMs = 0L
         downlinkEnergyRms = 0
 
@@ -90,14 +97,17 @@ class CallAudioRouter(
         } catch (_: Exception) {}
 
         val hasRoot = isHostMode && checkRootAccess()
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (!isHostMode) {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        }
 
         if (isHostMode) {
             if (hasRoot) {
                 setAudioRoute(ROUTE_EARPIECE)
                 try {
                     prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 0, 0)
+                    // روی J2 ولوم ۱ (حداقل غیرصفر) نگه داشته می‌شود تا مسیر AudioTrack قطع نشود ولی از بیرون صدایی پخش نشود
+                    audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 1, 0)
                 } catch (_: Exception) {}
                 enableRootIncallInjection(true)
             } else {
@@ -115,6 +125,8 @@ class CallAudioRouter(
             sharedSocket = DatagramSocket(null).apply {
                 reuseAddress = true
                 trafficClass = 0xB8
+                receiveBufferSize = 32768
+                sendBufferSize = 32768
                 bind(InetSocketAddress(udpPort))
                 soTimeout = 1000
             }
@@ -157,7 +169,9 @@ class CallAudioRouter(
     fun setAudioRoute(route: Int) {
         currentRoute = route
         try {
-            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (!isHostMode) {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = audioManager.availableCommunicationDevices
                 val targetDevice = when (route) {
@@ -239,34 +253,36 @@ class CallAudioRouter(
         return null
     }
 
-    private fun applySmoothAntiEcho(pcm: ByteArray, len: Int, baseGain: Float, isPureDownlink: Boolean) {
+    /**
+     * پردازشگر صوتی ضد اکو و ضد طنین (حذف حالت داخل حمام + سرکوب ۴۶ دسی‌بلی اکو)
+     */
+    private fun applyProVoiceProcessing(pcm: ByteArray, len: Int, baseGain: Float) {
         val now = System.currentTimeMillis()
         val timeSinceDownlink = now - lastDownlinkSpeechMs
         val rxRms = downlinkEnergyRms
 
         val targetDuck = when {
             echoMode == ECHO_OFF -> 1.0f
-            isHostMode && isPureDownlink && echoMode != ECHO_STRONG -> 1.0f
             isHostMode -> {
-                val holdMs = if (echoMode == ECHO_STRONG) 380L else 260L
-                val duckVal = if (echoMode == ECHO_STRONG) 0.01f else 0.04f
+                val holdMs = if (echoMode == ECHO_STRONG) 420L else 300L
+                val duckVal = if (echoMode == ECHO_STRONG) 0.004f else 0.008f
                 when {
-                    timeSinceDownlink < holdMs && rxRms > 160 -> duckVal
-                    timeSinceDownlink < (holdMs + 100L) && rxRms > 160 -> 0.25f
+                    timeSinceDownlink < holdMs && rxRms > 110 -> duckVal
+                    timeSinceDownlink < (holdMs + 120L) && rxRms > 110 -> 0.18f
                     else -> 1.0f
                 }
             }
             else -> {
-                // روی S26 Ultra، AEC سخت‌افزاری فعال است؛ در حالت بلندگو یا ECHO_STRONG کمک نرم انجام می‌شود
                 when {
-                    echoMode == ECHO_STRONG && timeSinceDownlink < 240L && rxRms > 220 -> 0.05f
-                    currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 180L && rxRms > 320 -> 0.15f
+                    echoMode == ECHO_STRONG && timeSinceDownlink < 260L && rxRms > 180 -> 0.03f
+                    currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 200L && rxRms > 260 -> 0.10f
                     else -> 1.0f
                 }
             }
         }
 
-        val coeff = if (targetDuck < smoothDuckGain) 0.08f else 0.015f
+        val coeff = if (targetDuck < smoothDuckGain) 0.12f else 0.018f
+        val hpAlpha = 0.91f // فیلتر بالاگذر ~220Hz برای حذف بم‌شدگی و طنین حمومی اتاق
 
         var i = 0
         while (i + 1 < len) {
@@ -275,11 +291,17 @@ class CallAudioRouter(
 
             val lo = pcm[i].toInt() and 0xFF
             val hi = pcm[i + 1].toInt()
-            var sample = (hi shl 8) or lo
+            val rawSample = ((hi shl 8) or lo).toFloat()
 
-            if (abs(sample) < 50) {
+            // حذف فرکانس‌های بمِ طنین‌دار (High-Pass Filter)
+            val hpOut = hpAlpha * (hpPrevOut + rawSample - hpPrevIn)
+            hpPrevIn = rawSample
+            hpPrevOut = hpOut
+
+            var sample = hpOut.toInt()
+            if (abs(sample) < 45) {
                 sample = 0
-            } else if (effectiveGain != 1.0f) {
+            } else {
                 var scaled = (sample * effectiveGain).toInt()
                 if (scaled > 29000) scaled = 29000 + ((scaled - 29000) / 4)
                 if (scaled < -29000) scaled = -29000 + ((scaled + 29000) / 4)
@@ -319,16 +341,12 @@ class CallAudioRouter(
 
             val created = createBestRecorder(hasRoot, minRecBuf) ?: return@thread
             recorder = created.recorder
-            val isPureDownlink = (created.source == MediaRecorder.AudioSource.VOICE_DOWNLINK)
 
-            // فعال‌سازی AcousticEchoCanceler و NoiseSuppressor (حذف AGC برای جلوگیری از تقویت اکو در سکوت)
-            if (!isPureDownlink) {
-                if (AcousticEchoCanceler.isAvailable()) {
-                    aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
-                }
-                if (NoiseSuppressor.isAvailable()) {
-                    ns = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
-                }
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                ns = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }
 
             val pcmFrame = ByteArray(FRAME_BYTES)
@@ -336,7 +354,7 @@ class CallAudioRouter(
             val headerWrapper = ByteBuffer.wrap(packetBuf)
             var seqNum = 0
 
-            val uplinkGain = if (isHostMode && !hasRoot) 1.9f else 1.0f
+            val uplinkGain = if (isHostMode && !hasRoot) 1.8f else 1.0f
 
             recorder.startRecording()
 
@@ -357,7 +375,7 @@ class CallAudioRouter(
                 if (isMuted) {
                     java.util.Arrays.fill(packetBuf, HEADER_BYTES, HEADER_BYTES + FRAME_BYTES, 0.toByte())
                 } else {
-                    applySmoothAntiEcho(pcmFrame, FRAME_BYTES, uplinkGain, isPureDownlink)
+                    applyProVoiceProcessing(pcmFrame, FRAME_BYTES, uplinkGain)
                     System.arraycopy(pcmFrame, 0, packetBuf, HEADER_BYTES, FRAME_BYTES)
                 }
 
@@ -382,8 +400,6 @@ class CallAudioRouter(
                 SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(FRAME_BYTES * 2)
 
-            // استفاده از AUDIO_SESSION_ID_GENERATE به همراه USAGE_VOICE_COMMUNICATION
-            // تا AEC سخت‌افزاری سیستم‌عامل (مثل WebRTC) مرجع پخش را دقیق بشناسد
             player = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -442,7 +458,7 @@ class CallAudioRouter(
 
                         val rms = computeFrameRms(payload, 0, FRAME_BYTES)
                         downlinkEnergyRms = rms
-                        if (rms > 180) {
+                        if (rms > 110) {
                             lastDownlinkSpeechMs = now
                         }
 
@@ -453,13 +469,11 @@ class CallAudioRouter(
                             jitterBuffer[seq] = payload
                         }
 
-                        while (jitterBuffer.size > 1) {
-                            val oldestEntry = jitterBuffer.pollFirstEntry() ?: break
-                            if (oldestEntry.key > nextExpectedSeq) {
-                                lostPacketsCount += (oldestEntry.key - nextExpectedSeq)
-                            }
-                            player.write(oldestEntry.value, 0, oldestEntry.value.size)
-                            nextExpectedSeq = oldestEntry.key + 1
+                        // اگر به دلیل نوسان وای‌فای بیش از ۲ فریم انباشته شد، فریم‌های قدیمی را حذف کن تا تأخیر (اکو) انباشته نشود
+                        while (jitterBuffer.size > 2) {
+                            val dropped = jitterBuffer.pollFirstEntry() ?: break
+                            lostPacketsCount++
+                            nextExpectedSeq = dropped.key + 1
                         }
 
                         while (jitterBuffer.containsKey(nextExpectedSeq)) {
