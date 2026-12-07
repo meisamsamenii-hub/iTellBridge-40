@@ -883,40 +883,45 @@ class ClientBridgeService : Service() {
                     val body = c.getString(2) ?: ""
                     val date = c.getLong(3)
 
-                    if (id <= lastObservedOutgoingId) continue
-                    if (addr.isBlank() || body.isBlank()) continue
-                    if (System.currentTimeMillis() - date > 60_000L) continue
+                    val isFreshValid = (id > lastObservedOutgoingId) &&
+                        addr.isNotBlank() &&
+                        body.isNotBlank() &&
+                        (System.currentTimeMillis() - date <= 60_000L)
 
-                    synchronized(forwardedOutgoingIds) {
-                        if (forwardedOutgoingIds.contains(id)) continue
-                        val key = "$addr|$body"
-                        val now = System.currentTimeMillis()
-                        if (key == lastForwardedOutKey && (now - lastForwardedOutTime) < 15_000L) {
-                            forwardedOutgoingIds.add(id)
-                            if (id > lastObservedOutgoingId) lastObservedOutgoingId = id
-                            continue
+                    if (isFreshValid) {
+                        var shouldSend = false
+                        synchronized(forwardedOutgoingIds) {
+                            if (!forwardedOutgoingIds.contains(id)) {
+                                val key = "$addr|$body"
+                                val now = System.currentTimeMillis()
+                                forwardedOutgoingIds.add(id)
+                                if (id > lastObservedOutgoingId) lastObservedOutgoingId = id
+                                if (!(key == lastForwardedOutKey && (now - lastForwardedOutTime) < 15_000L)) {
+                                    lastForwardedOutKey = key
+                                    lastForwardedOutTime = now
+                                    shouldSend = true
+                                }
+                            }
                         }
-                        forwardedOutgoingIds.add(id)
-                        lastForwardedOutKey = key
-                        lastForwardedOutTime = now
-                        if (id > lastObservedOutgoingId) lastObservedOutgoingId = id
-                    }
 
-                    val cmd = JSONObject().apply {
-                        put("type", "CMD_SEND_SMS")
-                        put("to", addr)
-                        put("body", body)
-                    }.toString()
-                    sendEncryptedInternal(cmd)
+                        if (shouldSend) {
+                            val cmd = JSONObject().apply {
+                                put("type", "CMD_SEND_SMS")
+                                put("to", addr)
+                                put("body", body)
+                            }.toString()
+                            sendEncryptedInternal(cmd)
 
-                    val displayName = cm.resolveName(addr)
-                    onLog?.invoke("پیامک خروجی اپ پیامک گوشی به $displayName از طریق گوشی اول ارسال شد ✅")
-                    Handler(Looper.getMainLooper()).post {
-                        Toast.makeText(
-                            applicationContext,
-                            "✅ پیامک به $displayName از طریق گوشی اول ارسال شد",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                            val displayName = cm.resolveName(addr)
+                            onLog?.invoke("پیامک خروجی اپ پیامک گوشی به $displayName از طریق گوشی اول ارسال شد ✅")
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(
+                                    applicationContext,
+                                    "✅ پیامک به $displayName از طریق گوشی اول ارسال شد",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     }
                 }
             }

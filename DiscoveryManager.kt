@@ -1,5 +1,9 @@
 package com.bridge.itell
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import org.json.JSONObject
 import java.net.DatagramPacket
@@ -13,6 +17,20 @@ data class DiscoveredHost(val ip: String, val name: String, val battery: Int, va
 class DiscoveryManager {
     companion object {
         const val DISCOVERY_PORT = 8889
+
+        fun findWifiNetwork(context: Context): Network? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                @Suppress("DEPRECATION")
+                cm.allNetworks.firstOrNull { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     @Volatile private var broadcasting = false
@@ -41,7 +59,6 @@ class DiscoveryManager {
                         socket.send(DatagramPacket(payload, payload.size, bcastAddr, DISCOVERY_PORT))
                     } catch (_: Exception) {
                     }
-                    // ارسال روی ساب‌نت محلی (مثلاً 192.168.x.255) برای سازگاری با هات‌اسپات
                     try {
                         val parts = ip.split(".")
                         if (parts.size == 4) {
@@ -64,15 +81,25 @@ class DiscoveryManager {
     }
 
     fun startClientDiscovery(onHostFound: (DiscoveredHost) -> Unit) {
+        startClientDiscovery(null, onHostFound)
+    }
+
+    fun startClientDiscovery(context: Context?, onHostFound: (DiscoveredHost) -> Unit) {
         if (listening) return
         listening = true
         thread {
             try {
-                listenSocket = DatagramSocket(null).apply {
+                val sock = DatagramSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
                     bind(InetSocketAddress(DISCOVERY_PORT))
                 }
+                if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                    try {
+                        findWifiNetwork(context)?.bindSocket(sock)
+                    } catch (_: Exception) {}
+                }
+                listenSocket = sock
                 val buf = ByteArray(1024)
                 while (listening) {
                     val packet = DatagramPacket(buf, buf.size)
@@ -81,7 +108,13 @@ class DiscoveryManager {
                     try {
                         val json = JSONObject(msg)
                         if (json.optString("app") == "ITELL_BRIDGE_V3") {
-                            val ip = json.optString("ip").ifBlank { packet.address?.hostAddress ?: "" }
+                            val senderIp = packet.address?.hostAddress ?: ""
+                            val claimedIp = json.optString("ip", "")
+                            val ip = when {
+                                senderIp.startsWith("192.168.") || senderIp.startsWith("172.") || senderIp.startsWith("10.") -> senderIp
+                                claimedIp.isNotBlank() -> claimedIp
+                                else -> senderIp
+                            }
                             if (ip.isNotBlank()) {
                                 onHostFound(
                                     DiscoveredHost(

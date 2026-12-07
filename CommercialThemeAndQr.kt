@@ -417,7 +417,7 @@ internal object SamenQrCodec {
     }
 
     fun decodeFromLumaPlane(yBytes: ByteArray, width: Int, height: Int, rowStride: Int): String? {
-        try {
+        return try {
             val x0 = width / 8
             val x1 = width - x0
             val y0 = height / 8
