@@ -205,6 +205,7 @@ class CallAudioRouter(
         setAudioRoute(if (enabled) ROUTE_SPEAKER else ROUTE_EARPIECE)
     }
 
+    @JvmName("updateEchoMode")
     fun setEchoMode(mode: Int) {
         echoMode = mode
     }
