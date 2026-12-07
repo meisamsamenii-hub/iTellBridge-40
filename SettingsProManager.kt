@@ -1,0 +1,418 @@
+package com.bridge.itell
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/**
+ * Samen Pro v12.0 - Categorized Commercial Settings Sheet
+ */
+object SettingsProManager {
+
+    private val colBg = Color.parseColor("#0B1120")
+    private val colCard = Color.parseColor("#162036")
+    private val colBorder = Color.parseColor("#24334F")
+    private val colCyan = Color.parseColor("#38BDF8")
+    private val colEmerald = Color.parseColor("#10B981")
+    private val colAmber = Color.parseColor("#F59E0B")
+    private val colRose = Color.parseColor("#F43F5E")
+    private val colMuted = Color.parseColor("#94A3B8")
+
+    data class SettingRow(
+        val icon: String,
+        val title: String,
+        val subtitle: String,
+        val badgeText: String? = null,
+        val badgeColor: Int = colCyan,
+        val onClick: () -> Unit
+    )
+
+    fun show(
+        activity: Activity,
+        isHostRole: Boolean,
+        isConnected: Boolean,
+        transportLabel: String,
+        bluetoothHeadsetMode: Boolean,
+        echoMode: Int,
+        autoSwitchEnabled: Boolean,
+        sim1Label: String,
+        sim2Label: String,
+        onToggleAudioMode: () -> Unit,
+        onCycleEchoMode: () -> Unit,
+        onFindHost: () -> Unit,
+        onSyncAll: () -> Unit,
+        onOpenQr: () -> Unit,
+        onOpenConnectionPicker: () -> Unit,
+        onOpenSimPicker: () -> Unit,
+        onToggleAutoSwitch: () -> Unit,
+        onRequestDefaultSms: () -> Unit,
+        onRequestCallRedirection: () -> Unit,
+        onRequestOverlay: () -> Unit,
+        onManualDisconnect: () -> Unit,
+        onOpenAccessibility: () -> Unit,
+        onOpenNotificationAccess: () -> Unit,
+        onBackupExport: () -> Unit,
+        onBatteryUnrestricted: () -> Unit,
+        onSwitchRole: () -> Unit,
+        onShowGuide: () -> Unit,
+        onShowAbout: () -> Unit
+    ) {
+        var dialogRef: AlertDialog? = null
+
+        fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
+
+        fun rounded(color: Int, radiusDp: Int, strokeColor: Int = Color.TRANSPARENT): GradientDrawable {
+            return GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = dp(radiusDp).toFloat()
+                if (strokeColor != Color.TRANSPARENT) setStroke(dp(1), strokeColor)
+            }
+        }
+
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(colBg)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        // Top Bar
+        val topBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(12))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+        }
+        val titleBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleTv = TextView(activity).apply {
+            text = "⚙️ تنظیمات حرفه‌ای Samen Pro"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+        }
+        val subStatusTv = TextView(activity).apply {
+            text = if (isHostRole) {
+                "نقش دستگاه: گوشی اول (میزبان سیم‌کارت)"
+            } else if (isConnected) {
+                "وضعیت: متصل از طریق $transportLabel"
+            } else {
+                "وضعیت: در حال جستجوی خودکار..."
+            }
+            textSize = 11.5f
+            setTextColor(if (isConnected || isHostRole) colEmerald else colAmber)
+            setPadding(0, dp(3), 0, 0)
+        }
+        titleBox.addView(titleTv)
+        titleBox.addView(subStatusTv)
+
+        val closeBtn = TextView(activity).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = rounded(colCard, 12, colBorder)
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+        topBar.addView(titleBox)
+        topBar.addView(closeBtn)
+        root.addView(topBar)
+
+        val scroll = ScrollView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (activity.resources.displayMetrics.heightPixels * 0.76f).toInt()
+            )
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(22))
+        }
+
+        fun addCategory(headerTitle: String, rows: List<SettingRow>) {
+            val sectionLabel = TextView(activity).apply {
+                text = headerTitle
+                textSize = 12.5f
+                setTextColor(colCyan)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(dp(4), dp(6), dp(4), dp(8))
+            }
+            content.addView(sectionLabel)
+
+            val card = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(colCard, 18, colBorder)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(14) }
+            }
+
+            rows.forEachIndexed { index, r ->
+                val rowView = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(13), dp(14), dp(13))
+                    setOnClickListener {
+                        dialogRef?.dismiss()
+                        r.onClick()
+                    }
+                }
+                val iconTv = TextView(activity).apply {
+                    text = r.icon
+                    textSize = 19f
+                    gravity = Gravity.CENTER
+                    background = rounded(Color.parseColor("#0B1120"), 12)
+                    layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginEnd = dp(12) }
+                }
+                val textCol = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val rowTitle = TextView(activity).apply {
+                    text = r.title
+                    textSize = 13.5f
+                    setTextColor(Color.WHITE)
+                    setTypeface(null, Typeface.BOLD)
+                }
+                val rowSub = TextView(activity).apply {
+                    text = r.subtitle
+                    textSize = 11.5f
+                    setTextColor(colMuted)
+                    setPadding(0, dp(2), 0, 0)
+                }
+                textCol.addView(rowTitle)
+                textCol.addView(rowSub)
+
+                rowView.addView(iconTv)
+                rowView.addView(textCol)
+
+                if (!r.badgeText.isNullOrBlank()) {
+                    val badge = TextView(activity).apply {
+                        text = r.badgeText
+                        textSize = 11f
+                        setTextColor(r.badgeColor)
+                        setTypeface(null, Typeface.BOLD)
+                        background = rounded(Color.parseColor("#0B1120"), 10)
+                        setPadding(dp(9), dp(5), dp(9), dp(5))
+                    }
+                    rowView.addView(badge)
+                }
+
+                card.addView(rowView)
+                if (index < rows.size - 1) {
+                    card.addView(View(activity).apply {
+                        setBackgroundColor(Color.parseColor("#20304C"))
+                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                    })
+                }
+            }
+            content.addView(card)
+        }
+
+        if (!isHostRole) {
+            addCategory(
+                "🌐 اتصال و شبکه هوشمند",
+                listOf(
+                    SettingRow(
+                        icon = "⚡",
+                        title = "اتصال خودکار هوشمند (اولویت وای‌فای/هات‌اسپات)",
+                        subtitle = "انتخاب خودکار بهترین مسیر بین هات‌اسپات، وای‌فای و بلوتوث",
+                        badgeText = if (autoSwitchEnabled) "روشن ✅" else "خاموش",
+                        badgeColor = if (autoSwitchEnabled) colEmerald else colAmber,
+                        onClick = onToggleAutoSwitch
+                    ),
+                    SettingRow(
+                        icon = "📷",
+                        title = "اسکنر زنده کد QR و اتصال فوری",
+                        subtitle = "اسکن خودکار کد QR گوشی اول یا ورود سریع IP",
+                        badgeText = "دوربین",
+                        badgeColor = colCyan,
+                        onClick = onOpenQr
+                    ),
+                    SettingRow(
+                        icon = "📶",
+                        title = "انتخاب دستی شبکه / بلوتوث / IP",
+                        subtitle = "مشاهده لیست دستگاه‌های شناسایی‌شده و اتصال دستی",
+                        onClick = onOpenConnectionPicker
+                    ),
+                    SettingRow(
+                        icon = "⛔",
+                        title = "قطع دستی ارتباط",
+                        subtitle = "توقف اتصال پس‌زمینه تا زمان اتصال مجدد شما",
+                        badgeText = "قطع",
+                        badgeColor = colRose,
+                        onClick = onManualDisconnect
+                    )
+                )
+            )
+
+            val echoBadge = when (echoMode) {
+                CallAudioRouter.ECHO_STRONG -> "قوی (Strong)"
+                CallAudioRouter.ECHO_OFF -> "خاموش"
+                else -> "خودکار (Auto)"
+            }
+            addCategory(
+                "🎙️ صدا، ضد اکو و تماس",
+                listOf(
+                    SettingRow(
+                        icon = if (bluetoothHeadsetMode) "🎧" else "🔊",
+                        title = "مسیر انتقال صدای مکالمه",
+                        subtitle = if (bluetoothHeadsetMode) "حالت هندزفری بلوتوث مستقیم به گوشی اول" else "مکالمه تمام‌دوطرفه روی وای‌فای / هات‌اسپات",
+                        badgeText = if (bluetoothHeadsetMode) "بلوتوث" else "شبکه",
+                        badgeColor = colEmerald,
+                        onClick = onToggleAudioMode
+                    ),
+                    SettingRow(
+                        icon = "🛡️",
+                        title = "فیلتر ضد اکو و مکالمه هم‌زمان (Double-Talk)",
+                        subtitle = "تغییر بین حالت خودکار، قوی و خاموش برای حذف کامل برگشت صدا",
+                        badgeText = echoBadge,
+                        badgeColor = colCyan,
+                        onClick = onCycleEchoMode
+                    ),
+                    SettingRow(
+                        icon = "📱",
+                        title = "انتخاب سیم‌کارت پیش‌فرض تماس و پیامک",
+                        subtitle = "$sim1Label  |  $sim2Label",
+                        badgeText = "تغییر",
+                        badgeColor = colCyan,
+                        onClick = onOpenSimPicker
+                    ),
+                    SettingRow(
+                        icon = "📞",
+                        title = "اتصال به شماره‌گیر اصلی گوشی",
+                        subtitle = "هدایت تماس‌های شماره‌گیری‌شده گوشی دوم از طریق سیم‌کارت اول",
+                        onClick = onRequestCallRedirection
+                    ),
+                    SettingRow(
+                        icon = "🖼",
+                        title = "مجوز نمایش تمام‌صفحه تماس ورودی",
+                        subtitle = "باز شدن فوری صفحه تماس روی صفحه قفل (Appear on top)",
+                        onClick = onRequestOverlay
+                    )
+                )
+            )
+
+            addCategory(
+                "💬 پیامک و همگام‌سازی",
+                listOf(
+                    SettingRow(
+                        icon = "🔄",
+                        title = "همگام‌سازی کامل پیامک‌ها و تماس‌ها",
+                        subtitle = "دریافت آخرین وضعیت پیامک‌ها، سابقه تماس و مخاطبین گوشی اول",
+                        badgeText = "بروزرسانی",
+                        badgeColor = colEmerald,
+                        onClick = onSyncAll
+                    ),
+                    SettingRow(
+                        icon = "💬",
+                        title = "همگام‌سازی با اپ پیامک سیستم (Default SMS)",
+                        subtitle = "ثبت پیامک‌ها در اپ پیامک گوشی دوم و حذف دوطرفه",
+                        onClick = onRequestDefaultSms
+                    ),
+                    SettingRow(
+                        icon = "💾",
+                        title = "پشتیبان‌گیری و خروجی فایل",
+                        subtitle = "ذخیره نسخه پشتیبان پیامک‌ها و مخاطبین در حافظه گوشی",
+                        onClick = onBackupExport
+                    )
+                )
+            )
+        } else {
+            addCategory(
+                "📡 تنظیمات گوشی اول (میزبان)",
+                listOf(
+                    SettingRow(
+                        icon = "📷",
+                        title = "نمایش کد QR اتصال سریع",
+                        subtitle = "نمایش کد QR استاندارد برای اسکن با دوربین گوشی دوم",
+                        badgeText = "نمایش QR",
+                        badgeColor = colCyan,
+                        onClick = onOpenQr
+                    ),
+                    SettingRow(
+                        icon = "📟",
+                        title = "فعال‌سازی خواندن کدهای دستوری (USSD)",
+                        subtitle = "باز کردن تنظیمات Accessibility برای پاسخ خودکار USSD",
+                        onClick = onOpenAccessibility
+                    ),
+                    SettingRow(
+                        icon = "🔔",
+                        title = "مجوز پاسخ و قطع تماس (اندروید ۵ تا ۸)",
+                        subtitle = "فعال‌سازی دسترسی اعلان برای کنترل تماس در Galaxy J2",
+                        onClick = onOpenNotificationAccess
+                    )
+                )
+            )
+        }
+
+        val systemRows = mutableListOf<SettingRow>()
+        if (!isHostRole) {
+            systemRows.add(
+                SettingRow(
+                    icon = "🔔",
+                    title = "پیدا کردن گوشی اول (زنگ هشدار)",
+                    subtitle = "پخش زنگ هشدار ۸ ثانیه‌ای با حداکثر صدا روی گوشی اول",
+                    badgeText = "پخش زنگ",
+                    badgeColor = colAmber,
+                    onClick = onFindHost
+                )
+            )
+        }
+        systemRows.add(
+            SettingRow(
+                icon = "🔓",
+                title = "رفع محدودیت باتری در پس‌زمینه",
+                subtitle = "جلوگیری از قطع شدن سرویس هنگام خاموش بودن صفحه نمایش",
+                onClick = onBatteryUnrestricted
+            )
+        )
+        systemRows.add(
+            SettingRow(
+                icon = "🔁",
+                title = "تغییر نقش گوشی (گوشی اول ↔ گوشی دوم)",
+                subtitle = "بازگشت به صفحه انتخاب نقش میزبان یا کلاینت",
+                onClick = onSwitchRole
+            )
+        )
+        systemRows.add(
+            SettingRow(
+                icon = "📖",
+                title = "راهنمای سریع راه‌اندازی",
+                subtitle = "آموزش گام‌به‌گام تنظیمات دو گوشی و رفع مشکلات احتمالی",
+                onClick = onShowGuide
+            )
+        )
+        systemRows.add(
+            SettingRow(
+                icon = "ℹ️",
+                title = "درباره Samen Pro و وضعیت لایسنس",
+                subtitle = "نسخه ۱۲.۰ تجاری • ارتباط رمزنگاری‌شده AES-256",
+                onClick = onShowAbout
+            )
+        )
+        addCategory("🛡️ ابزارهای گوشی اول و سیستم", systemRows)
+
+        scroll.addView(content)
+        root.addView(scroll)
+
+        val dlg = AlertDialog.Builder(activity)
+            .setView(root)
+            .create()
+        dialogRef = dlg
+        dlg.show()
+        dlg.window?.setBackgroundDrawable(GradientDrawable().apply { setColor(colBg) })
+        CommercialThemeEngine.applyFontRecursively(activity, dlg.window?.decorView)
+    }
+}

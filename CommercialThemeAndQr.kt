@@ -110,9 +110,6 @@ object CommercialThemeEngine {
     }
 }
 
-/**
- * Pure-Kotlin ISO/IEC 18004 QR Version 4-L (33x33) Encoder & Reed-Solomon Decoder
- */
 internal object SamenQrCodec {
     private const val SIZE = 33
     private const val DATA_CW = 80
@@ -419,13 +416,8 @@ internal object SamenQrCodec {
         }
     }
 
-    /**
-     * Scans a grayscale Y-plane frame from Camera2 ImageReader for 3 QR Finder Patterns (1:1:3:1:1),
-     * samples the 33x33 grid, and decodes the payload with Reed-Solomon error correction.
-     */
     fun decodeFromLumaPlane(yBytes: ByteArray, width: Int, height: Int, rowStride: Int): String? {
         try {
-            // Compute adaptive luminance threshold in central scan region
             val x0 = width / 8
             val x1 = width - x0
             val y0 = height / 8
@@ -488,7 +480,7 @@ internal object SamenQrCodec {
             while (scanY < y1) {
                 val rowOff = scanY * rowStride
                 val runs = IntArray(5)
-                var state = 0 // 0=B, 1=W, 2=B, 3=W, 4=B
+                var state = 0
                 for (x in x0 until x1) {
                     val isDark = (yBytes[rowOff + x].toInt() and 0xFF) < thresh
                     if (isDark) {
@@ -536,7 +528,6 @@ internal object SamenQrCodec {
 
             if (candidates.size < 3) return null
 
-            // Try top combinations of 3 finder patterns (TL, TR, BL) across all 4 rotations
             val top = candidates.take(6)
             for (i in top.indices) {
                 for (j in top.indices) {
@@ -546,7 +537,6 @@ internal object SamenQrCodec {
                         val tl = top[i]
                         val tr = top[j]
                         val bl = top[k]
-                        // Vector from TL->TR (26 modules) and TL->BL (26 modules)
                         val vxX = (tr.cx - tl.cx) / 26.0f
                         val vxY = (tr.cy - tl.cy) / 26.0f
                         val vyX = (bl.cx - tl.cx) / 26.0f
@@ -558,7 +548,6 @@ internal object SamenQrCodec {
                         val ratio = lenX / lenY
                         if (ratio !in 0.78f..1.28f) continue
 
-                        // Cross product check for right-handed orientation (TR to right of TL, BL below TL)
                         val cross = vxX * vyY - vxY * vyX
                         if (cross <= 0f) continue
 
@@ -592,9 +581,6 @@ internal object SamenQrCodec {
     }
 }
 
-/**
- * Animated Neon Scanner Reticle Overlay for Live QR Camera
- */
 internal class QrScanOverlayView(context: Context) : View(context) {
     private val maskPaint = Paint().apply { color = Color.parseColor("#88060B16") }
     private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -639,13 +625,11 @@ internal class QrScanOverlayView(context: Context) : View(context) {
         val right = left + boxSize
         val bottom = top + boxSize
 
-        // Peripheral dark frame
         canvas.drawRect(0f, 0f, w, top, maskPaint)
         canvas.drawRect(0f, bottom, w, h, maskPaint)
         canvas.drawRect(0f, top, left, bottom, maskPaint)
         canvas.drawRect(right, top, w, bottom, maskPaint)
 
-        // 4 Neon corner brackets
         val cLen = boxSize * 0.16f
         canvas.drawLine(left, top, left + cLen, top, cornerPaint)
         canvas.drawLine(left, top, left, top + cLen, cornerPaint)
@@ -659,7 +643,6 @@ internal class QrScanOverlayView(context: Context) : View(context) {
         canvas.drawLine(right, bottom, right - cLen, bottom, cornerPaint)
         canvas.drawLine(right, bottom, right, bottom - cLen, cornerPaint)
 
-        // Moving laser line
         val ly = top + boxSize * scanFraction
         canvas.drawLine(left + 12f, ly, right - 12f, ly, laserPaint)
     }
@@ -700,9 +683,6 @@ object QuickPairQrManager {
         }
     }
 
-    /**
-     * Generates a genuine ISO/IEC 18004 QR Code Bitmap (33x33 modules + quiet zone)
-     */
     fun generatePairingMatrixBitmap(payload: String, sizePx: Int = 540): Bitmap {
         val modules = SamenQrCodec.encodeQrMatrix(payload)
         val grid = modules.size
@@ -797,9 +777,6 @@ object QuickPairQrManager {
         CommercialThemeEngine.applyFontRecursively(context, dlg.window?.decorView)
     }
 
-    /**
-     * Pro Live Camera QR Scanner with Real-Time Auto-Decoding, Torch Toggle & One-Tap Connect
-     */
     fun showClientScannerDialog(activity: Activity, onPaired: (ip: String, btMac: String) -> Unit) {
         val mainHandler = Handler(Looper.getMainLooper())
         val alreadyPaired = AtomicBoolean(false)
@@ -906,7 +883,6 @@ object QuickPairQrManager {
         previewFrame.addView(scanStatusPill)
         box.addView(previewFrame)
 
-        // Quick Action Chips Row: Paste Code | Direct Hotspot
         val quickRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(

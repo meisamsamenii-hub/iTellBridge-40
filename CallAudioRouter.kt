@@ -25,10 +25,6 @@ import kotlin.math.abs
 
 /**
  * Samen Pro v12.0 - Low-Latency Full-Duplex Double-Talk Voice Engine
- * - Ultra-low latency buffers (60ms hardware buffer + PERFORMANCE_MODE_LOW_LATENCY + immediate packet-loss skip)
- * - True Full-Duplex Double-Talk Detection (DTD): allows both parties to speak simultaneously without cutting out
- * - Auto-Bluetooth Headset Switching on Client (connects/disconnects seamlessly)
- * - Preserves MODE_IN_CALL on Host (J2) with silent Earpiece volume 2
  */
 class CallAudioRouter(
     private val context: Context,
@@ -68,7 +64,6 @@ class CallAudioRouter(
     @Volatile private var downlinkEnergyRms: Int = 0
     private var smoothDuckGain: Float = 1.0f
 
-    // High-pass filter state (Host only: removes hollow low-frequency room boom)
     private var hpPrevIn: Float = 0f
     private var hpPrevOut: Float = 0f
 
@@ -142,7 +137,7 @@ class CallAudioRouter(
         try {
             sharedSocket = DatagramSocket(null).apply {
                 reuseAddress = true
-                trafficClass = 0xB8 // Expedited Forwarding (EF) low-latency QoS
+                trafficClass = 0xB8
                 receiveBufferSize = 16384
                 sendBufferSize = 16384
                 bind(InetSocketAddress(udpPort))
@@ -411,19 +406,13 @@ class CallAudioRouter(
         return null
     }
 
-    /**
-     * Full-Duplex Double-Talk-Aware Voice & Anti-Echo Processor:
-     * - Measures outgoing frame RMS (txRms) vs incoming frame RMS (rxRms)
-     * - If both parties talk simultaneously (Double-Talk), opens gain smoothly so neither voice is blocked
-     * - Suppresses pure far-end echo quickly (150ms hold) without cutting off words
-     */
     private fun applyProVoiceProcessing(pcm: ByteArray, len: Int, baseGain: Float) {
         val now = System.currentTimeMillis()
         val timeSinceDownlink = now - lastDownlinkSpeechMs
         val rxRms = downlinkEnergyRms
         val txRms = computeFrameRms(pcm, 0, len)
 
-        // تشخیص مکالمه هم‌زمان (Double-Talk): وقتی انرژی صدای طرف مقابل از سطح اکو بالاتر است
+        // Full-Duplex Double-Talk Detection
         val isDoubleTalk = (txRms > rxRms * 0.72f && txRms > 360)
 
         val targetDuck = when {
@@ -443,7 +432,6 @@ class CallAudioRouter(
                 }
             }
             else -> {
-                // روی گوشی دوم (S26 Ultra): در حالت گوشی مکالمه و بلوتوث، AEC سخت‌افزاری فعال است و صدای کاربر قطع نمی‌شود
                 when {
                     currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 150L && rxRms > 300 -> {
                         if (isDoubleTalk) 0.65f else 0.16f
@@ -456,7 +444,6 @@ class CallAudioRouter(
             }
         }
 
-        // سرعت واکنش بالا (Attack = 0.22f, Release = 0.06f) برای جلوگیری از تأخیر و بریدگی در مکالمه دوطرفه
         val coeff = if (targetDuck < smoothDuckGain) 0.22f else 0.06f
         val hpAlpha = 0.91f
 
@@ -516,7 +503,6 @@ class CallAudioRouter(
             val hwMin = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
-            // بافر فشرده ۶۰ میلی‌ثانیه‌ای برای ارسال بدون تأخیر
             val lowLatencyRecBuf = (FRAME_BYTES * 3).coerceAtLeast(if (hwMin > 0) minOf(hwMin, FRAME_BYTES * 4) else FRAME_BYTES * 3)
 
             val created = createBestRecorder(hasRoot, lowLatencyRecBuf) ?: return@thread
@@ -671,14 +657,12 @@ class CallAudioRouter(
                             jitterBuffer[seq] = payload
                         }
 
-                        // حذف فوری بسته‌های انباشته‌شده (>2 فریم) برای جلوگیری از ایجاد تأخیر
                         while (jitterBuffer.size > 2) {
                             val dropped = jitterBuffer.pollFirstEntry() ?: break
                             lostPacketsCount++
                             nextExpectedSeq = dropped.key + 1
                         }
 
-                        // اگر بسته مورد انتظار گم شده ولی ۲ بسته بعدی رسیده، بدون مکث از بسته گم‌شده عبور کن
                         if (!jitterBuffer.containsKey(nextExpectedSeq) && jitterBuffer.size >= 2) {
                             val firstAvail = jitterBuffer.firstKey()
                             lostPacketsCount += (firstAvail - nextExpectedSeq).coerceAtLeast(1)

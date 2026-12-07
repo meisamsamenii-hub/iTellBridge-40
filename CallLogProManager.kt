@@ -478,7 +478,21 @@ class CallLogProManager(
         return root
     }
 
+    fun clearDialerInput() {
+        try {
+            if (::dialInput.isInitialized && dialInput.text.isNotEmpty()) {
+                dialInput.setText("")
+            }
+            if (::t9ResultsContainer.isInitialized) {
+                t9ResultsContainer.removeAllViews()
+            }
+        } catch (_: Exception) {}
+    }
+
     fun switchSubTab(index: Int) {
+        if (index == 0) {
+            clearDialerInput()
+        }
         activeSubTab = index
         if (::historySectionLayout.isInitialized && ::dialerSectionLayout.isInitialized) {
             historySectionLayout.visibility = if (index == 0) View.VISIBLE else View.GONE

@@ -63,7 +63,7 @@ class DashboardProManager(
             setPadding(dp(16), dp(14), dp(16), dp(24))
         }
 
-        // Top Header: Brand + Settings Gear (⚙️)
+        // Top Header: Brand + Settings Gear
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
