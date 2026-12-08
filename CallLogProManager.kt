@@ -8,6 +8,9 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
@@ -29,7 +32,8 @@ class CallLogProManager(
     private val onBulkDeleteCallLogs: (items: List<CallItem>, deleteAll: Boolean) -> Unit = { _, _ -> },
     private val onRequestSync: () -> Unit,
     private val resolveContactName: (String) -> String?,
-    private val searchContacts: (String) -> List<Pair<String, String>>
+    private val searchContacts: (String) -> List<Pair<String, String>>,
+    private val onSmsToNumber: (String) -> Unit = {}
 ) {
 
     data class CallItem(
@@ -41,6 +45,12 @@ class CallLogProManager(
     )
 
     private val allCalls = mutableListOf<CallItem>()
+
+    // حالت انتخاب چندتایی (با نگه داشتن انگشت روی یک تماس)
+    private var selectionMode = false
+    private val selectedKeys = linkedSetOf<String>()
+    private var selectionBar: LinearLayout? = null
+    private var selCountTv: TextView? = null
     private var onlyMissed = false
     private var currentSimSlot = -1
     private var onSimSlotChanged: ((Int) -> Unit)? = null
@@ -167,6 +177,7 @@ class CallLogProManager(
         subTabRow.addView(subTabHistoryBtn)
         subTabRow.addView(subTabDialerBtn)
         root.addView(subTabRow)
+        root.addView(buildSelectionBar())
 
         // Container 1: Dialer & USSD Section (Completely separate from Call Logs!)
         dialerSectionLayout = LinearLayout(context).apply {
@@ -478,22 +489,9 @@ class CallLogProManager(
         return root
     }
 
-    fun clearDialerInput() {
-        try {
-            if (::dialInput.isInitialized && dialInput.text.isNotEmpty()) {
-                dialInput.setText("")
-            }
-            if (::t9ResultsContainer.isInitialized) {
-                t9ResultsContainer.removeAllViews()
-            }
-        } catch (_: Exception) {}
-    }
-
     fun switchSubTab(index: Int) {
-        if (index == 0) {
-            clearDialerInput()
-        }
         activeSubTab = index
+        if (index != 0) exitSelection()
         if (::historySectionLayout.isInitialized && ::dialerSectionLayout.isInitialized) {
             historySectionLayout.visibility = if (index == 0) View.VISIBLE else View.GONE
             dialerSectionLayout.visibility = if (index == 1) View.VISIBLE else View.GONE
@@ -520,6 +518,12 @@ class CallLogProManager(
     fun onCallLogsReceived(items: List<CallItem>) {
         allCalls.clear()
         allCalls.addAll(items)
+        if (selectionMode) {
+            val valid = allCalls.map { keyOf(it) }.toSet()
+            selectedKeys.retainAll(valid)
+            if (selectedKeys.isEmpty()) selectionMode = false
+            updateSelectionBar()
+        }
         renderCallList()
     }
 
@@ -590,21 +594,23 @@ class CallLogProManager(
         for (item in list) {
             val savedName = item.name.ifBlank { resolveContactName(item.number) ?: "" }
             val hasName = savedName.isNotBlank()
+            val isSel = selectionMode && selectedKeys.contains(keyOf(item))
 
             // Force LTR layout on the call row so numbers & '+' always align cleanly from the left
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = View.LAYOUT_DIRECTION_LTR
                 gravity = Gravity.CENTER_VERTICAL
-                background = roundedBg(colCard, 16)
+                background = if (isSel) selectedRowBg() else roundedBg(colCard, 16)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8) }
-                setOnClickListener { onDial(item.number) }
+                setOnClickListener { if (selectionMode) toggleSelection(item) else onDial(item.number) }
                 setOnLongClickListener {
-                    confirmDelete(item)
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (!selectionMode) enterSelection(item) else toggleSelection(item)
                     true
                 }
             }
@@ -628,6 +634,11 @@ class CallLogProManager(
                 gravity = Gravity.CENTER
                 background = roundedBg(Color.parseColor("#0B1120"), 18)
                 layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                if (isSel) {
+                    text = "✓"
+                    setTextColor(Color.WHITE)
+                    background = roundedBg(colCyan, 18)
+                }
             }
 
             // Center Column: Left-aligned Number / Name + Time & Duration
@@ -667,7 +678,7 @@ class CallLogProManager(
             infoCol.addView(primaryTv)
             infoCol.addView(secondaryTv)
 
-            // Quick Call & Delete Buttons (Right side)
+            // Quick Call Button (Right side)
             val quickCall = TextView(context).apply {
                 text = "📞"
                 textSize = 17f
@@ -680,20 +691,264 @@ class CallLogProManager(
                 setOnClickListener { onDial(item.number) }
             }
 
-            val delBtn = TextView(context).apply {
-                text = "🗑"
-                textSize = 16f
-                background = roundedBg(Color.parseColor("#F43F5E22"), 16)
-                setPadding(dp(9), dp(7), dp(9), dp(7))
-                setOnClickListener { confirmDelete(item) }
-            }
-
             row.addView(iconTv)
             row.addView(infoCol)
-            row.addView(quickCall)
-            row.addView(delBtn)
-            callListContainer.addView(row)
+            if (!selectionMode) row.addView(quickCall)
+            callListContainer.addView(wrapWithSwipe(row, item))
         }
+    }
+
+    // ==================== انتخاب چندتایی ====================
+    private fun keyOf(item: CallItem) = "${item.number}|${item.date}"
+
+    private fun visibleCalls(): List<CallItem> = if (onlyMissed) allCalls.filter { it.callType == 3 } else allCalls
+
+    private fun selectedRowBg(): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.parseColor("#3338BDF8"))
+        cornerRadius = dp(16).toFloat()
+        setStroke(dp(1), colCyan)
+    }
+
+    private fun buildSelectionBar(): View {
+        val bar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(Color.parseColor("#1B2540"), 14)
+            setPadding(dp(14), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), 0, dp(14), dp(8)) }
+            visibility = View.GONE
+        }
+        val count = TextView(context).apply {
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        fun chip(label: String, color: Int, bg: Int, onClick: () -> Unit) = TextView(context).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(color)
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(bg, 12)
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) }
+            setOnClickListener { onClick() }
+        }
+        bar.addView(count)
+        bar.addView(chip("همه", colCyan, Color.parseColor("#3338BDF8")) {
+            val list = visibleCalls()
+            if (selectedKeys.size >= list.size) selectedKeys.clear() else list.forEach { selectedKeys.add(keyOf(it)) }
+            if (selectedKeys.isEmpty()) selectionMode = false
+            updateSelectionBar()
+            renderCallList()
+        })
+        bar.addView(chip("🗑 حذف", colRose, Color.parseColor("#33F43F5E")) { deleteSelected() })
+        bar.addView(chip("✕", Color.WHITE, Color.parseColor("#33FFFFFF")) { exitSelection() })
+        selectionBar = bar
+        selCountTv = count
+        return bar
+    }
+
+    private fun updateSelectionBar() {
+        selectionBar?.visibility = if (selectionMode) View.VISIBLE else View.GONE
+        selCountTv?.text = "${selectedKeys.size} تماس انتخاب شده"
+    }
+
+    private fun enterSelection(item: CallItem) {
+        selectionMode = true
+        selectedKeys.clear()
+        selectedKeys.add(keyOf(item))
+        updateSelectionBar()
+        renderCallList()
+    }
+
+    private fun toggleSelection(item: CallItem) {
+        val k = keyOf(item)
+        if (!selectedKeys.remove(k)) selectedKeys.add(k)
+        if (selectedKeys.isEmpty()) selectionMode = false
+        updateSelectionBar()
+        renderCallList()
+    }
+
+    private fun exitSelection() {
+        if (!selectionMode && selectedKeys.isEmpty()) return
+        selectionMode = false
+        selectedKeys.clear()
+        updateSelectionBar()
+        if (::callListContainer.isInitialized) renderCallList()
+    }
+
+    /** برای دکمه‌ی برگشت: اگر در حالت انتخاب بود، فقط از آن خارج می‌شود. */
+    fun handleBackPress(): Boolean {
+        if (selectionMode) {
+            exitSelection()
+            return true
+        }
+        return false
+    }
+
+    private fun deleteSelected() {
+        val selected = allCalls.filter { selectedKeys.contains(keyOf(it)) }
+        if (selected.isEmpty()) {
+            exitSelection()
+            return
+        }
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف تماس‌های انتخاب‌شده")
+            .setMessage("${selected.size} تماس از گوشی دوم و گوشی اول حذف شود؟")
+            .setPositiveButton("حذف") { _, _ ->
+                onBulkDeleteCallLogs(selected, false)
+                allCalls.removeAll(selected.toSet())
+                selectionMode = false
+                selectedKeys.clear()
+                updateSelectionBar()
+                renderCallList()
+                Toast.makeText(context, "${selected.size} تماس حذف شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    // ==================== کشیدن انگشت: راست = پیامک ، چپ = حذف ====================
+    private fun wrapWithSwipe(row: LinearLayout, item: CallItem): View {
+        val wrapper = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val bgLayer = FrameLayout(context).apply { background = roundedBg(Color.TRANSPARENT, 16) }
+        val smsHint = TextView(context).apply {
+            text = "💬  ارسال پیامک"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), 0, dp(18), 0)
+            visibility = View.INVISIBLE
+        }
+        val delHint = TextView(context).apply {
+            text = "حذف  🗑"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), 0, dp(18), 0)
+            visibility = View.INVISIBLE
+        }
+        bgLayer.addView(smsHint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.LEFT or Gravity.CENTER_VERTICAL
+        ))
+        bgLayer.addView(delHint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.RIGHT or Gravity.CENTER_VERTICAL
+        ))
+        wrapper.addView(bgLayer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        wrapper.addView(row, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var swiping = false
+        var tracking = false
+        var lastSign = 0
+
+        row.setOnTouchListener { v, e ->
+            if (selectionMode) return@setOnTouchListener false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX
+                    downY = e.rawY
+                    swiping = false
+                    tracking = true
+                    lastSign = 0
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!tracking) return@setOnTouchListener false
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!swiping) {
+                        if (Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx)) {
+                            tracking = false
+                            return@setOnTouchListener false
+                        }
+                        if (Math.abs(dx) > slop * 2 && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                            swiping = true
+                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                            // لمس عادی (کلیک/نگه‌داشتن) لغو می‌شود
+                            val cancel = MotionEvent.obtain(e)
+                            cancel.action = MotionEvent.ACTION_CANCEL
+                            v.onTouchEvent(cancel)
+                            cancel.recycle()
+                        }
+                    }
+                    if (swiping) {
+                        v.translationX = dx
+                        val sign = if (dx > 0f) 1 else if (dx < 0f) -1 else 0
+                        if (sign != lastSign) {
+                            lastSign = sign
+                            if (sign > 0) {
+                                bgLayer.background = roundedBg(Color.parseColor("#CC10B981"), 16)
+                                smsHint.visibility = View.VISIBLE
+                                delHint.visibility = View.INVISIBLE
+                            } else if (sign < 0) {
+                                bgLayer.background = roundedBg(Color.parseColor("#CCF43F5E"), 16)
+                                delHint.visibility = View.VISIBLE
+                                smsHint.visibility = View.INVISIBLE
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    tracking = false
+                    if (swiping) {
+                        swiping = false
+                        val dx = v.translationX
+                        val threshold = v.width * 0.32f
+                        if (dx > threshold) {
+                            v.animate().translationX(0f).setDuration(160).withEndAction {
+                                bgLayer.background = roundedBg(Color.TRANSPARENT, 16)
+                                smsHint.visibility = View.INVISIBLE
+                                onSmsToNumber(item.number)
+                            }.start()
+                        } else if (dx < -threshold) {
+                            v.animate().translationX(-v.width.toFloat()).alpha(0f).setDuration(170).withEndAction {
+                                onDeleteCallLog(item.number, item.date)
+                                allCalls.removeAll { it.number == item.number && it.date == item.date }
+                                renderCallList()
+                                Toast.makeText(context, "تماس حذف شد", Toast.LENGTH_SHORT).show()
+                            }.start()
+                        } else {
+                            v.animate().translationX(0f).setDuration(150).withEndAction {
+                                bgLayer.background = roundedBg(Color.TRANSPARENT, 16)
+                                smsHint.visibility = View.INVISIBLE
+                                delHint.visibility = View.INVISIBLE
+                            }.start()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+        return wrapper
     }
 
     private fun confirmDelete(item: CallItem) {

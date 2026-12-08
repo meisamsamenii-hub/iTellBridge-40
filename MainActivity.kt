@@ -218,13 +218,15 @@ class MainActivity : AppCompatActivity() {
         HostBridgeService.onHostLog = { msg -> appendLog(msg) }
         bindClientServiceCallbacks()
         startAutoDiscovery()
-        if (deviceRole == RoleOnboardingManager.ROLE_CLIENT && !ClientBridgeService.isRunning && !userManuallyDisconnected) {
-            val autoIntent = Intent(this, ClientBridgeService::class.java).apply {
-                action = ClientBridgeService.ACTION_AUTO_CONNECT
+        if (deviceRole == RoleOnboardingManager.ROLE_CLIENT && !ClientBridgeService.isRunning) {
+            val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            val savedIp = prefs.getString("host_ip", "") ?: ""
+            val savedBt = prefs.getString("bt_mac", "") ?: ""
+            if (savedIp.isNotBlank()) {
+                connectToHost(savedIp)
+            } else if (savedBt.isNotBlank()) {
+                connectToHostBluetooth(savedBt, "Host")
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(autoIntent)
-            else startService(autoIntent)
-            updateBadge("● جستجوی خودکار...", colAmber)
         }
         handleIncomingCallIntent(intent)
     }
@@ -232,6 +234,9 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (activeTab == 2 && ::smsUiManager.isInitialized && smsUiManager.handleBackPress()) {
+            return
+        }
+        if (activeTab == 1 && ::callLogPro.isInitialized && callLogPro.handleBackPress()) {
             return
         }
         if (activeTab != 0) {
@@ -357,7 +362,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAutoDiscovery() {
-        discoveryManager.startClientDiscovery(this) { host ->
+        discoveryManager.startClientDiscovery { host ->
             val myIp = HostBridgeService.getLocalIpAddress()
             if (host.ip == myIp && HostBridgeService.isRunning) return@startClientDiscovery
             discoveredHosts[host.ip] = host
@@ -389,7 +394,7 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "نسخه ۱۱.۰ تجاری (همگام‌سازی کامل پیامک + حذف روت + اینترنت بلوتوث) • حالت گوشی اول (سیم‌کارت)" else "نسخه ۱۱.۰ تجاری (همگام‌سازی کامل پیامک + حذف روت + اینترنت بلوتوث) • حالت گوشی دوم (اصلی)"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "گوشی اول • سیم‌کارت" else "گوشی دوم • اصلی"
             textSize = 11f
             setTextColor(colSubText)
         })
@@ -475,97 +480,116 @@ class MainActivity : AppCompatActivity() {
 
     private fun showProSettingsDialog() {
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
-        val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
-        val currentEcho = prefs.getInt("echo_mode_v12", CallAudioRouter.ECHO_AUTO)
-        val autoSwitch = prefs.getBoolean("auto_switch_enabled", true)
+        val items = mutableListOf<String>()
+        val echoNow = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("echo_mode", CallAudioRouter.ECHO_AUTO)
+        val echoLabel = when (echoNow) {
+            CallAudioRouter.ECHO_STRONG -> "قوی"
+            CallAudioRouter.ECHO_OFF -> "خاموش"
+            else -> "خودکار"
+        }
+        items.add("🎙️ حذف اکوی مکالمه: $echoLabel (برای تغییر لمس کنید)")
+        if (!isHost) {
+            val audioModeLabel = if (bluetoothHeadsetMode) "🎧 حالت صدا: هندزفری بلوتوث (تغییر به بدون هندزفری)" else "🔊 حالت صدا: مستقیم روی شبکه (تغییر به هندزفری)"
+            items.add(audioModeLabel)
+            items.add("🔔 پیدا کردن گوشی اول (زنگ هشدار)")
+            items.add("🔄 همگام‌سازی کامل پیامک‌ها و تماس‌ها")
+            items.add("📷 اسکن QR / وارد کردن کد اتصال سریع")
+            items.add("📶 اتصال از طریق وای‌فای / بلوتوث / IP دستی")
+            items.add("📱 انتخاب سیم‌کارت پیش‌فرض ($sim1Label / $sim2Label)")
+            items.add("🔄 سوئیچ هوشمند وای‌فای ↔ بلوتوث")
+            items.add("💬 همگام‌سازی کامل با اپ پیامک گوشی (Default SMS)")
+            items.add("📞 اتصال به اپ تلفن گوشی (شماره‌گیری مستقیم)")
+            items.add("🖼 مجوز نمایش تمام‌صفحه تماس")
+            items.add("⛔ قطع دستی اتصال")
+        } else {
+            items.add("📷 نمایش کد QR اتصال سریع برای گوشی دوم")
+            items.add("📡 فعال‌سازی خواندن کدهای USSD (Accessibility)")
+            items.add("🔔 مجوز پاسخ و قطع تماس (مخصوص اندروید ۵ تا ۸)")
+        }
+        if (!isHost) {
+            items.add("💾 پشتیبان‌گیری و خروجی پیامک‌ها و مخاطبین")
+        }
+        items.add("🔓 رفع محدودیت باتری در قفل صفحه")
+        items.add("🔁 تغییر نقش گوشی (گوشی اول ↔ گوشی دوم)")
+        items.add("📖 راهنمای سریع راه‌اندازی")
+        items.add("ℹ️ درباره ما و اطلاعات لایسنس")
 
-        SettingsProManager.show(
-            activity = this,
-            isHostRole = isHost,
-            isConnected = isConnected,
-            transportLabel = if (ClientBridgeService.activeTransport == "BT") "بلوتوث مستقیم" else "وای‌فای / هات‌اسپات",
-            bluetoothHeadsetMode = bluetoothHeadsetMode,
-            echoMode = currentEcho,
-            autoSwitchEnabled = autoSwitch,
-            sim1Label = sim1Label,
-            sim2Label = sim2Label,
-            onToggleAudioMode = {
-                bluetoothHeadsetMode = !bluetoothHeadsetMode
-                prefs.edit()
-                    .putBoolean("bt_headset_mode", bluetoothHeadsetMode)
-                    .putBoolean("direct_wifi_voice_v96", !bluetoothHeadsetMode).apply()
-                val label = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوثی فعال شد" else "🔊 حالت مکالمه مستقیم روی شبکه فعال شد"
-                Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
-            },
-            onCycleEchoMode = {
-                val nextEcho = when (currentEcho) {
-                    CallAudioRouter.ECHO_AUTO -> CallAudioRouter.ECHO_STRONG
-                    CallAudioRouter.ECHO_STRONG -> CallAudioRouter.ECHO_OFF
-                    else -> CallAudioRouter.ECHO_AUTO
-                }
-                prefs.edit().putInt("echo_mode_v12", nextEcho).apply()
-                callAudioRouter?.setEchoMode(nextEcho)
-                val label = when (nextEcho) {
-                    CallAudioRouter.ECHO_STRONG -> "🛡️ ضد اکو: قوی (Strong)"
-                    CallAudioRouter.ECHO_OFF -> "⚪ ضد اکو: خاموش"
-                    else -> "✨ ضد اکو: خودکار (Auto)"
-                }
-                Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
-            },
-            onFindHost = {
-                if (isConnected) {
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_FIND_HOST").toString())
-                    Toast.makeText(this, "زنگ هشدار گوشی اول فعال شد 🔔", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onSyncAll = {
-                if (isConnected) {
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
-                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
-                    Toast.makeText(this, "در حال همگام‌سازی کامل پیامک‌ها و تماس‌ها...", Toast.LENGTH_SHORT).show()
-                } else {
-                    showConnectionPickerDialog()
-                }
-            },
-            onOpenQr = {
-                if (isHost) {
-                    QuickPairQrManager.showHostQrDialog(this)
-                } else {
-                    QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
+        AlertDialog.Builder(this)
+            .setTitle("⚙️ تنظیمات Samen Pro")
+            .setItems(items.toTypedArray()) { _, which ->
+                val chosen = items[which]
+                when {
+                    chosen.contains("حذف اکوی مکالمه") -> {
+                        val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                        val next = (prefs.getInt("echo_mode", CallAudioRouter.ECHO_AUTO) + 1) % 3
+                        prefs.edit().putInt("echo_mode", next).apply()
+                        val msg = when (next) {
+                            CallAudioRouter.ECHO_STRONG -> "حذف اکو: قوی (از مکالمه بعدی اعمال می‌شود)"
+                            CallAudioRouter.ECHO_OFF -> "حذف اکو: خاموش (از مکالمه بعدی اعمال می‌شود)"
+                            else -> "حذف اکو: خودکار (از مکالمه بعدی اعمال می‌شود)"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                    chosen.contains("حالت صدا:") -> {
+                        bluetoothHeadsetMode = !bluetoothHeadsetMode
+                        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                            .putBoolean("bt_headset_mode", bluetoothHeadsetMode)
+                            .putBoolean("direct_wifi_voice_v96", !bluetoothHeadsetMode).apply()
+                        val label = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوثی فعال شد" else "🔊 حالت مکالمه مستقیم روی شبکه فعال شد"
+                        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+                    }
+                    chosen.contains("پیدا کردن گوشی اول") -> {
+                        if (isConnected) {
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_FIND_HOST").toString())
+                            Toast.makeText(this, "زنگ هشدار گوشی اول فعال شد 🔔", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    chosen.contains("همگام‌سازی کامل") -> {
+                        if (isConnected) {
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
+                            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+                            Toast.makeText(this, "در حال همگام‌سازی کامل پیامک‌ها و تماس‌ها...", Toast.LENGTH_SHORT).show()
+                        } else {
+                            showConnectionPickerDialog()
+                        }
+                    }
+                    chosen.contains("نمایش کد QR") -> QuickPairQrManager.showHostQrDialog(this)
+                    chosen.contains("اسکن QR") -> QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
                         if (ip.isNotBlank()) connectToHost(ip)
                         else if (bt.isNotBlank()) connectToHostBluetooth(bt, "Host")
                     }
+                    chosen.contains("اتصال از طریق") -> showConnectionPickerDialog()
+                    chosen.contains("انتخاب سیم‌کارت") -> showSimPickerDialog()
+                    chosen.contains("سوئیچ هوشمند") -> toggleAutoSwitchSetting()
+                    chosen.contains("همگام‌سازی کامل با اپ پیامک") -> requestDefaultSmsRole()
+                    chosen.contains("اتصال به اپ تلفن") -> requestCallRedirectionRole()
+                    chosen.contains("نمایش تمام‌صفحه") -> requestOverlayPerm()
+                    chosen.contains("قطع دستی") -> {
+                        userManuallyDisconnected = true
+                        disconnectClient()
+                        updateBadge("● آفلاین", colRed)
+                    }
+                    chosen.contains("USSD") -> {
+                        try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
+                    }
+                    chosen.contains("پاسخ و قطع تماس") -> {
+                        try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
+                    }
+                    chosen.contains("محدودیت باتری") -> requestBatteryUnrestricted()
+                    chosen.contains("پشتیبان‌گیری") -> exportSmsAndContactsBackup()
+                    chosen.contains("راهنمای سریع") -> showBeginnerGuideDialog()
+                    chosen.contains("درباره ما") -> showAboutUsDialog()
+                    chosen.contains("تغییر نقش") -> {
+                        roleManager.resetRole()
+                        recreate()
+                    }
                 }
-            },
-            onOpenConnectionPicker = { showConnectionPickerDialog() },
-            onOpenSimPicker = { showSimPickerDialog() },
-            onToggleAutoSwitch = { toggleAutoSwitchSetting() },
-            onRequestDefaultSms = { requestDefaultSmsRole() },
-            onRequestCallRedirection = { requestCallRedirectionRole() },
-            onRequestOverlay = { requestOverlayPerm() },
-            onManualDisconnect = {
-                userManuallyDisconnected = true
-                disconnectClient()
-                updateBadge("● آفلاین", colRed)
-            },
-            onOpenAccessibility = {
-                try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
-            },
-            onOpenNotificationAccess = {
-                try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
-            },
-            onBackupExport = { exportSmsAndContactsBackup() },
-            onBatteryUnrestricted = { requestBatteryUnrestricted() },
-            onSwitchRole = {
-                roleManager.resetRole()
-                recreate()
-            },
-            onShowGuide = { showBeginnerGuideDialog() },
-            onShowAbout = { showAboutUsDialog() }
-        )
+            }
+            .setNegativeButton("بستن", null)
+            .show()
     }
 
     private fun showConnectionPickerDialog() {
@@ -683,6 +707,10 @@ class MainActivity : AppCompatActivity() {
         callLogPro = CallLogProManager(
             context = this,
             onDial = { num -> makeRemoteCall(num) },
+            onSmsToNumber = { num ->
+                switchTab(2)
+                if (::smsUiManager.isInitialized) smsUiManager.openChatWith(num)
+            },
             onEndCall = {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
                 hideInCallScreen()
@@ -1276,9 +1304,6 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(callTimerRunnable)
         stopLocalAudioBridge()
         inCallOverlay.visibility = View.GONE
-        if (::callLogPro.isInitialized) {
-            callLogPro.clearDialerInput()
-        }
         releaseCallAudioFocusDelayed()
     }
 
@@ -1696,9 +1721,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchTab(index: Int) {
         val safeIndex = if (deviceRole == RoleOnboardingManager.ROLE_HOST && index in 1..3) 0 else index
-        if (safeIndex != 1 && ::callLogPro.isInitialized) {
-            callLogPro.clearDialerInput()
-        }
         activeTab = safeIndex
         if (safeIndex == 1) {
             ClientBridgeService.clearMissedCalls(this)
@@ -1818,9 +1840,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         ).also {
-            val savedEcho = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
-                .getInt("echo_mode_v12", CallAudioRouter.ECHO_AUTO)
-            it.setEchoMode(savedEcho)
             it.startCallBridge()
             it.setAudioRoute(selectedAudioRoute)
         }

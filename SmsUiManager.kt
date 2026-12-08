@@ -58,6 +58,17 @@ class SmsUiManager(
     private var searchQuery: String = ""
     private var smsFilterMode: Int = 0 // 0=All, 1=Bank/OTP, 2=Personal
 
+    // انتخاب چندتایی: گفت‌وگوها (لیست اصلی) و پیام‌ها (داخل چت)
+    private var threadSelMode = false
+    private val selectedThreads = linkedSetOf<String>()
+    private var threadSelBar: LinearLayout? = null
+    private var threadSelCount: TextView? = null
+
+    private var msgSelMode = false
+    private val selectedMsgKeys = linkedSetOf<String>()
+    private var msgSelBar: LinearLayout? = null
+    private var msgSelCount: TextView? = null
+
     // Persistent root containers (never rebuilt while typing!)
     private lateinit var rootContainer: FrameLayout
     private lateinit var threadsPage: LinearLayout
@@ -153,6 +164,7 @@ class SmsUiManager(
         topBar.addView(syncBtn)
         topBar.addView(newMsgBtn)
         page.addView(topBar)
+        page.addView(buildThreadSelBar())
 
         // Search Box
         val searchBox = EditText(context).apply {
@@ -311,6 +323,7 @@ class SmsUiManager(
         header.addView(delChatBtn)
         header.addView(callBtn)
         page.addView(header)
+        page.addView(buildMsgSelBar())
 
         // Messages ScrollView (ONLY this inner container updates — composer stays untouched!)
         chatScrollView = ScrollView(context).apply {
@@ -538,6 +551,14 @@ class SmsUiManager(
     }
 
     fun handleBackPress(): Boolean {
+        if (msgSelMode) {
+            exitMsgSel()
+            return true
+        }
+        if (threadSelMode) {
+            exitThreadSel()
+            return true
+        }
         if (activeChatAddress != null) {
             closeActiveChat()
             return true
@@ -586,26 +607,34 @@ class SmsUiManager(
             val resolved = resolveContactName(latest.address)
             val displayName = resolved ?: "\u2066\u200E${latest.address.trim()}\u2069"
             val unreadCount = getUnreadCount(latest.address)
+            val isSelThread = threadSelMode && selectedThreads.contains(normalizePhone(latest.address))
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = roundedBg(if (unreadCount > 0) Color.parseColor("#1D3557") else colCard, 16)
+                background = if (isSelThread) selectedBg(16) else roundedBg(if (unreadCount > 0) Color.parseColor("#1D3557") else colCard, 16)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8) }
-                setOnClickListener { openChat(latest.address) }
+                setOnClickListener {
+                    if (threadSelMode) toggleThread(latest.address) else openChat(latest.address)
+                }
+                setOnLongClickListener {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    if (!threadSelMode) enterThreadSel(latest.address) else toggleThread(latest.address)
+                    true
+                }
             }
 
             // Avatar Circle
             val avatar = TextView(context).apply {
-                text = displayName.firstOrNull()?.toString() ?: "#"
+                text = if (isSelThread) "✓" else (displayName.firstOrNull()?.toString() ?: "#")
                 textSize = 18f
                 setTextColor(Color.WHITE)
                 setTypeface(null, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                background = roundedBg(avatarColor(displayName), 24)
+                background = roundedBg(if (isSelThread) colAccent else avatarColor(displayName), 24)
                 layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
             }
 
@@ -688,7 +717,7 @@ class SmsUiManager(
 
             row.addView(avatar)
             row.addView(midCol)
-            row.addView(delThreadBtn)
+            if (!threadSelMode) row.addView(delThreadBtn)
             threadsListContainer.addView(row)
         }
     }
@@ -700,6 +729,9 @@ class SmsUiManager(
     }
 
     private fun openChat(address: String) {
+        msgSelMode = false
+        selectedMsgKeys.clear()
+        updateMsgSelBar()
         activeChatAddress = address
         onThreadOpened(address)
         val name = resolveContactName(address)
@@ -714,6 +746,9 @@ class SmsUiManager(
     }
 
     private fun closeActiveChat() {
+        msgSelMode = false
+        selectedMsgKeys.clear()
+        updateMsgSelBar()
         activeChatAddress = null
         chatPage.visibility = View.GONE
         threadsPage.visibility = View.VISIBLE
@@ -749,7 +784,7 @@ class SmsUiManager(
 
         val bubble = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(if (msg.outgoing) colOutgoingBubble else colIncomingBubble, 18)
+            background = if (selectedMsgKeys.contains(msgKey(msg))) selectedBg(18) else roundedBg(if (msg.outgoing) colOutgoingBubble else colIncomingBubble, 18)
             setPadding(dp(14), dp(10), dp(14), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -758,9 +793,11 @@ class SmsUiManager(
                 if (msg.outgoing) marginEnd = dp(48) else marginStart = dp(48)
             }
             setOnLongClickListener {
-                showMessageOptions(msg)
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                if (!msgSelMode) enterMsgSel(msg) else toggleMsg(msg)
                 true
             }
+            setOnClickListener { if (msgSelMode) toggleMsg(msg) }
         }
 
         val maxBubbleWidth = (context.resources.displayMetrics.widthPixels * 0.76f).toInt()
@@ -773,6 +810,13 @@ class SmsUiManager(
             textSize = 14.5f
             setTextColor(Color.WHITE)
             maxWidth = maxBubbleWidth
+            // متن پیام لمس را می‌گیرد؛ پس نگه‌داشتن/لمس روی خود متن هم باید کار کند
+            setOnLongClickListener {
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                if (!msgSelMode) enterMsgSel(msg) else toggleMsg(msg)
+                true
+            }
+            setOnClickListener { if (msgSelMode) toggleMsg(msg) }
             setLineSpacing(dp(3).toFloat(), 1f)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -970,6 +1014,205 @@ class SmsUiManager(
                         openChat(raw)
                     }
                 }
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    // ==================== انتخاب چندتایی (نگه داشتن انگشت) ====================
+    private fun selectedBg(radiusDp: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(Color.parseColor("#3338BDF8"))
+        cornerRadius = dp(radiusDp).toFloat()
+        setStroke(dp(1), colAccent)
+    }
+
+    private fun selBarChip(label: String, color: Int, bg: Int, onClick: () -> Unit) = TextView(context).apply {
+        text = label
+        textSize = 12.5f
+        setTextColor(color)
+        setTypeface(null, Typeface.BOLD)
+        background = roundedBg(bg, 12)
+        setPadding(dp(11), dp(7), dp(11), dp(7))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(6) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun newSelBar(): Pair<LinearLayout, TextView> {
+        val bar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(Color.parseColor("#1B2540"), 14)
+            setPadding(dp(14), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), dp(6), dp(14), dp(8)) }
+            visibility = View.GONE
+        }
+        val count = TextView(context).apply {
+            textSize = 13.5f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        bar.addView(count)
+        return Pair(bar, count)
+    }
+
+    // ---- گفت‌وگوها ----
+    private fun buildThreadSelBar(): View {
+        val (bar, count) = newSelBar()
+        bar.addView(selBarChip("همه", colAccent, Color.parseColor("#3338BDF8")) {
+            val all = allMessages.map { normalizePhone(it.address) }.toSet()
+            if (selectedThreads.size >= all.size) selectedThreads.clear() else selectedThreads.addAll(all)
+            if (selectedThreads.isEmpty()) threadSelMode = false
+            updateThreadSelBar()
+            renderThreadsList()
+        })
+        bar.addView(selBarChip("🗑 حذف", colRed, Color.parseColor("#33F43F5E")) { deleteSelectedThreads() })
+        bar.addView(selBarChip("✕", Color.WHITE, Color.parseColor("#33FFFFFF")) { exitThreadSel() })
+        threadSelBar = bar
+        threadSelCount = count
+        return bar
+    }
+
+    private fun updateThreadSelBar() {
+        threadSelBar?.visibility = if (threadSelMode) View.VISIBLE else View.GONE
+        threadSelCount?.text = "${selectedThreads.size} گفت‌وگو انتخاب شده"
+    }
+
+    private fun enterThreadSel(address: String) {
+        threadSelMode = true
+        selectedThreads.clear()
+        selectedThreads.add(normalizePhone(address))
+        updateThreadSelBar()
+        renderThreadsList()
+    }
+
+    private fun toggleThread(address: String) {
+        val k = normalizePhone(address)
+        if (!selectedThreads.remove(k)) selectedThreads.add(k)
+        if (selectedThreads.isEmpty()) threadSelMode = false
+        updateThreadSelBar()
+        renderThreadsList()
+    }
+
+    private fun exitThreadSel() {
+        threadSelMode = false
+        selectedThreads.clear()
+        updateThreadSelBar()
+        if (::threadsListContainer.isInitialized) renderThreadsList()
+    }
+
+    private fun deleteSelectedThreads() {
+        val grouped = allMessages.groupBy { normalizePhone(it.address) }
+        val map = LinkedHashMap<String, List<SmsModel>>()
+        for (k in selectedThreads) {
+            val msgs = grouped[k] ?: continue
+            map[msgs.first().address] = msgs
+        }
+        if (map.isEmpty()) {
+            exitThreadSel()
+            return
+        }
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف گفت‌وگوهای انتخاب‌شده")
+            .setMessage("${map.size} گفت‌وگو با همه‌ی پیام‌هایشان از گوشی دوم و گوشی اول حذف شود؟")
+            .setPositiveButton("حذف") { _, _ ->
+                for ((_, msgs) in map) allMessages.removeAll(msgs.toSet())
+                onBulkDeleteThreads(map, false)
+                threadSelMode = false
+                selectedThreads.clear()
+                updateThreadSelBar()
+                renderThreadsList()
+                Toast.makeText(context, "${map.size} گفت‌وگو حذف شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
+    // ---- پیام‌های داخل چت ----
+    private fun msgKey(m: SmsModel) = "${m.timestamp}|${m.body.hashCode()}"
+
+    private fun currentChatMessages(): List<SmsModel> {
+        val target = activeChatAddress ?: return emptyList()
+        val norm = normalizePhone(target)
+        return allMessages.filter { normalizePhone(it.address) == norm }.sortedBy { it.timestamp }
+    }
+
+    private fun buildMsgSelBar(): View {
+        val (bar, count) = newSelBar()
+        bar.addView(selBarChip("همه", colAccent, Color.parseColor("#3338BDF8")) {
+            val list = currentChatMessages()
+            if (selectedMsgKeys.size >= list.size) selectedMsgKeys.clear() else list.forEach { selectedMsgKeys.add(msgKey(it)) }
+            if (selectedMsgKeys.isEmpty()) msgSelMode = false
+            updateMsgSelBar()
+            renderActiveChatMessages(scrollToBottom = false)
+        })
+        bar.addView(selBarChip("کپی", Color.WHITE, Color.parseColor("#33FFFFFF")) {
+            val texts = currentChatMessages().filter { selectedMsgKeys.contains(msgKey(it)) }.joinToString("\n\n") { it.body }
+            if (texts.isNotEmpty()) {
+                copyText(texts)
+                Toast.makeText(context, "متن کپی شد", Toast.LENGTH_SHORT).show()
+            }
+        })
+        bar.addView(selBarChip("🗑 حذف", colRed, Color.parseColor("#33F43F5E")) { deleteSelectedMsgs() })
+        bar.addView(selBarChip("✕", Color.WHITE, Color.parseColor("#33FFFFFF")) { exitMsgSel() })
+        msgSelBar = bar
+        msgSelCount = count
+        return bar
+    }
+
+    private fun updateMsgSelBar() {
+        msgSelBar?.visibility = if (msgSelMode) View.VISIBLE else View.GONE
+        msgSelCount?.text = "${selectedMsgKeys.size} پیام انتخاب شده"
+    }
+
+    private fun enterMsgSel(msg: SmsModel) {
+        msgSelMode = true
+        selectedMsgKeys.clear()
+        selectedMsgKeys.add(msgKey(msg))
+        updateMsgSelBar()
+        renderActiveChatMessages(scrollToBottom = false)
+    }
+
+    private fun toggleMsg(msg: SmsModel) {
+        val k = msgKey(msg)
+        if (!selectedMsgKeys.remove(k)) selectedMsgKeys.add(k)
+        if (selectedMsgKeys.isEmpty()) msgSelMode = false
+        updateMsgSelBar()
+        renderActiveChatMessages(scrollToBottom = false)
+    }
+
+    private fun exitMsgSel() {
+        msgSelMode = false
+        selectedMsgKeys.clear()
+        updateMsgSelBar()
+        if (activeChatAddress != null) renderActiveChatMessages(scrollToBottom = false)
+    }
+
+    private fun deleteSelectedMsgs() {
+        val selected = currentChatMessages().filter { selectedMsgKeys.contains(msgKey(it)) }
+        if (selected.isEmpty()) {
+            exitMsgSel()
+            return
+        }
+        android.app.AlertDialog.Builder(context)
+            .setTitle("حذف پیام‌های انتخاب‌شده")
+            .setMessage("${selected.size} پیام از گوشی دوم و گوشی اول حذف شود؟")
+            .setPositiveButton("حذف") { _, _ ->
+                for (m in selected) {
+                    onDeleteSms(m.address, m.timestamp, m.body)
+                    allMessages.removeAll { it.timestamp == m.timestamp && it.body == m.body }
+                }
+                msgSelMode = false
+                selectedMsgKeys.clear()
+                updateMsgSelBar()
+                renderActiveChatMessages(scrollToBottom = false)
+                Toast.makeText(context, "${selected.size} پیام حذف شد", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("انصراف", null)
             .show()
