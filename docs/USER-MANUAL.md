@@ -54,7 +54,7 @@
 ## بخش ششم: GitHub
 
 - Branch: feature/samen-10.0-commercial
-- Commit: f48fb8426b760c6106d7a5fa382d8384e129c618
+- Commit: 35cf7632276f0870edfbbf0d2ee55a078f088578
 - Release: https://github.com/meisamsamenii-hub/iTellBridge-40/releases/tag/v10.0.0
 - APK: https://github.com/meisamsamenii-hub/iTellBridge-40/releases/download/v10.0.0/SamenPro-10.0.0-release.apk
 
