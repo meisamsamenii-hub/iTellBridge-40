@@ -64,7 +64,7 @@ object MissedCallManager {
                 "${CallLog.Calls.TYPE} IN (?,?) AND ${CallLog.Calls.DATE} > ?",
                 arrayOf(
                     CallLog.Calls.MISSED_TYPE.toString(),
-                    (if (android.os.Build.VERSION.SDK_INT >= 24) CallLog.Calls.REJECTED_TYPE else CallLog.Calls.MISSED_TYPE).toString(),
+                    (if (android.os.Build.VERSION.SDK_INT >= 24) 5 else CallLog.Calls.MISSED_TYPE).toString(),
                     since.toString()
                 ),
                 "${CallLog.Calls.DATE} DESC"

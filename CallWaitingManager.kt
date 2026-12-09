@@ -62,10 +62,16 @@ object CallWaitingManager {
     /** از CallReceiver صدا زده می‌شود. true یعنی این تماس «دوم» است. */
     fun onRinging(context: Context, number: String): Boolean {
         val p = prefs(context)
+        // وضعیت واقعی گوشی: اگر هم‌اکنون تماس فعالی وجود ندارد (IDLE)، وضعیت ذخیره‌شدهٔ قدیمی
+        // پاک می‌شود تا تماس جدید اشتباهاً «پشت خطی» تشخیص داده نشود.
+        val tm = try { context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager } catch (_: Exception) { null }
+        val phoneIdle = tm?.callState == TelephonyManager.CALL_STATE_IDLE
         var active = p.getBoolean(KEY_ACTIVE, false)
-        // اگر وضعیت «در حال مکالمه» از یک تماس قدیمی باقی مانده باشد (کرش/قطعی)، تماس جدید
-        // نباید اشتباهاً «پشت خطی» تشخیص داده شود.
-        if (active) {
+        if (phoneIdle) {
+            active = false
+            p.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_NUMBER)
+                .remove(KEY_WAITING_NUMBER).remove(KEY_WAITING_SINCE).apply()
+        } else if (active) {
             val since = p.getLong(KEY_SINCE, 0L)
             if (since <= 0L || System.currentTimeMillis() - since > 3 * 60 * 60 * 1000L) {
                 active = false
@@ -73,11 +79,11 @@ object CallWaitingManager {
             }
         }
         if (!active) {
-            p.edit().putBoolean(KEY_ACTIVE, true).putString(KEY_NUMBER, number)
-                .putLong(KEY_SINCE, System.currentTimeMillis())
-                .remove(KEY_WAITING_NUMBER).remove(KEY_WAITING_SINCE).apply()
+            // تماس اول: وضعیت فعال را در لحظهٔ پاسخ (OFFHOOK) ثبت می‌کنیم، نه هنگام زنگ.
+            p.edit().remove(KEY_WAITING_NUMBER).remove(KEY_WAITING_SINCE).apply()
             return false
         }
+        // تماس فعال واقعی وجود دارد → این تماس «دوم» است.
         p.edit().putString(KEY_WAITING_NUMBER, number).putLong(KEY_WAITING_SINCE, System.currentTimeMillis()).apply()
         return true
     }

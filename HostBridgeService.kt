@@ -290,6 +290,7 @@ class HostBridgeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        CrashLogger.lastServiceState = "HostBridgeService running"
         startForegroundNotification()
         getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putBoolean("was_host_running", true).apply()
 

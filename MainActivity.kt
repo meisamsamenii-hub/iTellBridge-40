@@ -963,6 +963,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showInCallScreen(number: String, isIncoming: Boolean) {
         acquireCallAudioFocus()
+        MediaPlaybackGuard.onCallStarted(this)
         isMicMuted = false
         if (::btnInCallMute.isInitialized) {
             btnInCallMute.background = roundedBg(colCard, 40)
@@ -998,6 +999,7 @@ class MainActivity : AppCompatActivity() {
         stopLocalAudioBridge()
         if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.GONE
         releaseCallAudioFocusDelayed()
+        MediaPlaybackGuard.onCallEnded(this)
     }
 
     // ==================== لایسنس ====================

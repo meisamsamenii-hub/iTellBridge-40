@@ -16,6 +16,7 @@ class CallReceiver : BroadcastReceiver() {
             if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
 
             val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
+            CrashLogger.lastCallState = state
             @Suppress("DEPRECATION")
             val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
 
@@ -66,11 +67,11 @@ class CallReceiver : BroadcastReceiver() {
                     }
                     HostBridgeService.forwardEvent(payload.toString())
                     if (wasActive) {
-                        try { MissedCallManager.refresh(context, notify = true) } catch (_: Exception) {}
+                        try { MissedCallManager.refresh(context, notify = true) } catch (_: Throwable) {}
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 }
