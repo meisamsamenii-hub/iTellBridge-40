@@ -1,9 +1,10 @@
 {
   "approved": [
-    "ITB-0E08-3904",
     "ITB-0E08E-3904",
     "ITB-16FD-9694",
     "ITB-0E83-3904"
   ],
-  "revoked": []
+  "revoked": [
+    "ITB-0E08-3904"
+  ]
 }
