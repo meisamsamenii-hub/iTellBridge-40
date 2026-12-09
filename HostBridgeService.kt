@@ -51,6 +51,7 @@ class HostBridgeService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var dynamicSmsReceiver: SmsReceiver? = null
     private var dynamicCallReceiver: CallReceiver? = null
     private var smsStatusReceiver: BroadcastReceiver? = null
@@ -132,6 +133,7 @@ class HostBridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
         instance = this
         isRunning = true
         getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putBoolean("was_host_running", true).apply()
@@ -264,6 +266,10 @@ class HostBridgeService : Service() {
                 setReferenceCounted(false)
                 acquire()
             }
+            multicastLock = wm.createMulticastLock("iTellBridge::HostMulticastLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         } catch (_: Exception) {
         }
     }
@@ -285,6 +291,7 @@ class HostBridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundNotification()
+        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putBoolean("was_host_running", true).apply()
 
         if (offlineServer == null) {
             offlineServer = LocalOfflineServer(
@@ -295,7 +302,8 @@ class HostBridgeService : Service() {
                 },
                 onPacketReceived = { encrypted, clientIp ->
                     handleIncomingCommand(encrypted, clientIp)
-                }
+                },
+                onLog = { m -> onHostLog?.invoke("TCP: $m") }
             ).also { it.start() }
         }
 
@@ -1040,13 +1048,27 @@ class HostBridgeService : Service() {
         }
     }
 
+    /**
+     * فقط ستون/مقدارهای امن را می‌پذیرد تا whereClause ارسالی از گوشی دوم
+     * نتواند به دستور shell تزریق شود. اگر نامعتبر بود، عملیات Root اجرا نمی‌شود.
+     */
+    private fun safeWhereClause(where: String?): String? {
+        if (where.isNullOrBlank()) return null
+        if (where.length > 120) return null
+        return if (where.matches(Regex("^[0-9A-Za-z_ .='+*#-]+$"))) where else null
+    }
+
     @SuppressLint("MissingPermission")
     private fun rootContentDelete(uriStr: String, whereClause: String? = null) {
         try {
             val cmd = if (whereClause.isNullOrBlank()) {
                 "content delete --uri $uriStr"
             } else {
-                "content delete --uri $uriStr --where \"$whereClause\""
+                val safe = safeWhereClause(whereClause) ?: run {
+                    onHostLog?.invoke("درخواست حذف نامعتبر رد شد (whereClause غیرمجاز).")
+                    return
+                }
+                "content delete --uri $uriStr --where \"$safe\""
             }
             Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
         } catch (_: Exception) {}
@@ -1334,6 +1356,26 @@ class HostBridgeService : Service() {
         startForeground(101, notification)
     }
 
+    /**
+     * اگر کاربر برنامه را از تب‌های اخیر حذف کند، سرویس میزبان نباید خاموش شود.
+     * این کار باعث می‌شد پس از مدتی اتصال گوشی دوم قطع و سرویس کاشته شود.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try {
+            val restart = Intent(applicationContext, HostBridgeService::class.java)
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = PendingIntent.getService(this, 9901, restart, flags)
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 1500L, pi)
+        } catch (_: Exception) {
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         statusLoopRunning = false
         discoveryManager.stopHostBroadcast()
@@ -1345,8 +1387,9 @@ class HostBridgeService : Service() {
         try { dynamicCallReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
         try { smsStatusReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
         try { smsObserver?.let { contentResolver.unregisterContentObserver(it) } } catch (_: Exception) {}
-        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
         try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
         isRunning = false
         getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putBoolean("was_host_running", false).apply()
         instance = null

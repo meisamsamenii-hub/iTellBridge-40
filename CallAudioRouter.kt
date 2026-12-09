@@ -76,6 +76,39 @@ class CallAudioRouter(
     private var btAudioDeviceCallback: AudioDeviceCallback? = null
     private var btStateReceiver: BroadcastReceiver? = null
 
+    // Phase 4 — ضبط واقعی Downlink روی گوشی اول (Root) و صف پخش جدا از دریافت شبکه
+    private var downlinkCapture: DownlinkCapture? = null
+    private val playbackQueue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(8)
+
+    // Phase 9.3 — حذف اکو نرم‌افزاری، پروفایل کیفیت صدا، بافر تطبیقی و نگهبان VPN
+    @Volatile var audioMode: Int = VoiceAudioProfile.MODE_NORMAL
+    private var echoCanceller: EchoCanceller? = null
+    private var noiseGate: VoiceNoiseGate? = null
+
+    @Volatile var aecActive: Boolean = false
+        private set
+    @Volatile var aecErleDb: Float = 0f
+        private set
+    @Volatile var aecDelayMs: Int = 0
+        private set
+    @Volatile var linkStateLabel: String = "آماده"
+        private set
+    @Volatile var localBindLabel: String = "—"
+        private set
+    @Volatile var jitterTargetFrames: Int = 2
+        private set
+    @Volatile var playoutLatencyMs: Int = 0
+        private set
+    @Volatile private var lastRxWallMs: Long = 0L
+    @Volatile private var linkLostNotified: Boolean = false
+    private var linkMonitorToken: Any? = null
+    var onLinkLost: (() -> Unit)? = null
+
+    @Volatile var downlinkMode: String = "غیرفعال"
+        private set
+    @Volatile var downlinkIsRealCall: Boolean = false
+        private set
+
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     fun startCallBridge() {
@@ -105,6 +138,12 @@ class CallAudioRouter(
         val hasRoot = isHostMode && checkRootAccess()
         if (!isHostMode) {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        }
+
+        // موتور حذف اکو فقط جایی ساخته می‌شود که میکروفون محلی ضبط می‌شود.
+        // روی J2 با Root صدا از ضبط Downlink می‌آید، پس AEC لازم نیست.
+        if (!isHostMode || !hasRoot) {
+            createVoiceEngines()
         }
 
         if (isHostMode) {
@@ -149,6 +188,22 @@ class CallAudioRouter(
             } catch (_: Exception) {}
         }
 
+        // بستن سوکت صوتی به شبکهٔ محلی تا ترافیک تماس از تونل VPN عبور نکند
+        try {
+            localBindLabel = LocalNetworkGuard.bindSocket(context, sharedSocket, initialRemoteIp)
+            linkStateLabel = LocalNetworkGuard.status(context, initialRemoteIp).detail
+        } catch (_: Exception) {}
+        linkMonitorToken = LocalNetworkGuard.startMonitor(
+            context,
+            { st -> linkStateLabel = st.detail },
+            initialRemoteIp
+        )
+
+        if (isHostMode) {
+            downlinkCapture = DownlinkCapture(context) { msg -> downlinkMode = msg }.also { it.start() }
+        }
+
+        lastRxWallMs = System.currentTimeMillis()
         startUplink(hasRoot)
         startDownlinkWithJitterBuffer()
         startStatsMonitor()
@@ -375,6 +430,56 @@ class CallAudioRouter(
     @JvmName("updateEchoMode")
     fun setEchoMode(mode: Int) {
         echoMode = mode
+        reconfigureVoiceEngines()
+    }
+
+    /** حالت کیفیت صدا (بخش ۱.۲): عادی، حذف اکو قوی، کاهش نویز، کیفیت بالا. */
+    fun setVoiceAudioMode(mode: Int) {
+        audioMode = mode.coerceIn(0, 3)
+        reconfigureVoiceEngines()
+    }
+
+    fun currentAudioMode(): Int = effectiveAudioMode()
+
+    private fun effectiveAudioMode(): Int = when (echoMode) {
+        ECHO_OFF -> VoiceAudioProfile.MODE_HIGH_QUALITY
+        ECHO_STRONG -> VoiceAudioProfile.MODE_ECHO_STRONG
+        else -> audioMode
+    }
+
+    private fun createVoiceEngines() {
+        val cfg = VoiceAudioProfile.config(effectiveAudioMode())
+        try { echoCanceller?.reset() } catch (_: Exception) {}
+        echoCanceller = if (cfg.useAec) {
+            val taps = if (Runtime.getRuntime().availableProcessors() >= 6) 512 else 320
+            EchoCanceller(SAMPLE_RATE, FRAME_BYTES / 2, taps, 4800, cfg.aecStrength)
+        } else null
+        noiseGate = if (cfg.useNoiseGate) VoiceNoiseGate(FRAME_BYTES / 2) else null
+        aecActive = cfg.useAec
+    }
+
+    private fun reconfigureVoiceEngines() {
+        if (!isStreaming) return
+        try {
+            createVoiceEngines()
+        } catch (_: Exception) {}
+    }
+
+    /** تغییر مقصد صوتی هنگام تغییر IP گوشی اول (اتصال مجدد). */
+    fun updateRemotePeer(ip: String) {
+        if (ip.isBlank()) return
+        try {
+            learnedRemoteAddress = InetAddress.getByName(ip)
+            linkLostNotified = false
+            linkStateLabel = "مقصد صوتی به $ip تغییر کرد"
+            playbackQueue.clear()
+        } catch (_: Exception) {}
+    }
+
+    fun remotePeerIp(): String = try {
+        learnedRemoteAddress?.hostAddress ?: initialRemoteIp
+    } catch (_: Exception) {
+        initialRemoteIp
     }
 
     private data class RecorderResult(val recorder: AudioRecord, val source: Int)
@@ -408,6 +513,7 @@ class CallAudioRouter(
 
     private fun applyProVoiceProcessing(pcm: ByteArray, len: Int, baseGain: Float) {
         val now = System.currentTimeMillis()
+        val cfg = VoiceAudioProfile.config(effectiveAudioMode())
         val timeSinceDownlink = now - lastDownlinkSpeechMs
         val rxRms = downlinkEnergyRms
         val txRms = computeFrameRms(pcm, 0, len)
@@ -415,42 +521,26 @@ class CallAudioRouter(
         // Full-Duplex Double-Talk Detection
         val isDoubleTalk = (txRms > rxRms * 0.72f && txRms > 360)
 
+        // در حالت «کیفیت بالا» هیچ کاهش مصنوعی اعمال نمی‌شود؛ فقط AEC کار می‌کند.
         val targetDuck = when {
-            echoMode == ECHO_OFF -> 1.0f
-            isHostMode -> {
-                val holdMs = if (echoMode == ECHO_STRONG) 220L else 150L
-                val pureEchoDuck = if (echoMode == ECHO_STRONG) 0.03f else 0.08f
-                val doubleTalkGain = if (echoMode == ECHO_STRONG) 0.52f else 0.74f
-                when {
-                    timeSinceDownlink < holdMs && rxRms > 150 -> {
-                        if (isDoubleTalk) doubleTalkGain else pureEchoDuck
-                    }
-                    timeSinceDownlink < (holdMs + 80L) && rxRms > 150 -> {
-                        if (isDoubleTalk) 0.85f else 0.35f
-                    }
-                    else -> 1.0f
-                }
-            }
-            else -> {
-                when {
-                    currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 150L && rxRms > 300 -> {
-                        if (isDoubleTalk) 0.65f else 0.16f
-                    }
-                    echoMode == ECHO_STRONG && timeSinceDownlink < 150L && rxRms > 350 -> {
-                        if (isDoubleTalk) 0.75f else 0.22f
-                    }
-                    else -> 1.0f
-                }
-            }
+            cfg.holdMs <= 0 -> 1.0f
+            timeSinceDownlink < cfg.holdMs && rxRms > 150 ->
+                if (isDoubleTalk) cfg.doubleTalkGain else cfg.pureEchoFloor
+            timeSinceDownlink < (cfg.holdMs + 90L) && rxRms > 150 ->
+                if (isDoubleTalk) 0.88f else 0.40f
+            currentRoute == ROUTE_SPEAKER && timeSinceDownlink < 120L && rxRms > 300 ->
+                if (isDoubleTalk) 0.7f else 0.20f
+            else -> 1.0f
         }
 
         val coeff = if (targetDuck < smoothDuckGain) 0.22f else 0.06f
         val hpAlpha = 0.91f
+        val profileGain = cfg.txGain
 
         var i = 0
         while (i + 1 < len) {
             smoothDuckGain += (targetDuck - smoothDuckGain) * coeff
-            val effectiveGain = baseGain * smoothDuckGain
+            val effectiveGain = baseGain * profileGain * smoothDuckGain
 
             val lo = pcm[i].toInt() and 0xFF
             val hi = pcm[i + 1].toInt()
@@ -495,7 +585,37 @@ class CallAudioRouter(
         return kotlin.math.sqrt((sumSq / count).toDouble()).toInt()
     }
 
+    /** ارسال صدای واقعی مسیر تماس (Downlink) از گوشی اول به گوشی دوم. */
+    private fun streamCapturedDownlink(capture: DownlinkCapture) {
+        val pcmFrame = ByteArray(FRAME_BYTES)
+        val packetBuf = ByteArray(HEADER_BYTES + FRAME_BYTES)
+        val header = ByteBuffer.wrap(packetBuf)
+        var seq = 0
+        while (isStreaming) {
+            val n = capture.readFrame(pcmFrame, 300L)
+            downlinkIsRealCall = capture.isRealDownlink
+            if (capture.activeLabel.isNotBlank()) downlinkMode = capture.activeLabel
+            if (n < FRAME_BYTES) continue
+            val target = learnedRemoteAddress ?: continue
+            header.clear()
+            header.putInt(MAGIC_HEADER)
+            header.putInt(seq++)
+            header.putInt((System.currentTimeMillis() and 0x7FFFFFFF).toInt())
+            System.arraycopy(pcmFrame, 0, packetBuf, HEADER_BYTES, FRAME_BYTES)
+            try {
+                sharedSocket?.send(DatagramPacket(packetBuf, packetBuf.size, target, learnedRemotePort))
+                txPacketsCount++
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun startUplink(hasRoot: Boolean) = thread(name = "SamenVoiceTx", priority = Thread.MAX_PRIORITY) {
+        // روی گوشی اول صدا از موتور ضبط Downlink می‌آید، نه از میکروفون محلی.
+        val capturedDownlink = downlinkCapture
+        if (capturedDownlink != null) {
+            streamCapturedDownlink(capturedDownlink)
+            return@thread
+        }
         var recorder: AudioRecord? = null
         var aec: AcousticEchoCanceler? = null
         var ns: NoiseSuppressor? = null
@@ -508,12 +628,15 @@ class CallAudioRouter(
             val created = createBestRecorder(hasRoot, lowLatencyRecBuf) ?: return@thread
             recorder = created.recorder
 
+            val fx = AudioEffectsHelper.enable(recorder)
             if (AcousticEchoCanceler.isAvailable()) {
                 aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
             }
             if (NoiseSuppressor.isAvailable()) {
                 ns = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
             }
+            // AGC via AudioEffectsHelper (سخت‌افزاری)
+            android.util.Log.d("SamenAudio", "Audio effects: ${fx.summary()}")
 
             val pcmFrame = ByteArray(FRAME_BYTES)
             val packetBuf = ByteArray(HEADER_BYTES + FRAME_BYTES)
@@ -545,6 +668,19 @@ class CallAudioRouter(
                 if (isMuted) {
                     java.util.Arrays.fill(packetBuf, HEADER_BYTES, HEADER_BYTES + FRAME_BYTES, 0.toByte())
                 } else {
+                    // ۱) حذف اکوی آکوستیک با فیلتر تطبیقی (مرجع = صدای پخش‌شده)
+                    val aecEngine = echoCanceller
+                    if (aecEngine != null) {
+                        try {
+                            aecEngine.process(pcmFrame, FRAME_BYTES)
+                            aecEngine.updateDelayEstimate(pcmFrame, FRAME_BYTES)
+                            aecErleDb = aecEngine.lastErleDb
+                            aecDelayMs = aecEngine.lastDelayMs
+                        } catch (_: Exception) {}
+                    }
+                    // ۲) دروازهٔ نویز (فقط در حالت کاهش نویز)
+                    try { noiseGate?.process(pcmFrame, FRAME_BYTES) } catch (_: Exception) {}
+                    // ۳) گین، های‌پس و کنترل دوطرفهٔ باقی‌مانده
                     applyProVoiceProcessing(pcmFrame, FRAME_BYTES, uplinkGain)
                     System.arraycopy(pcmFrame, 0, packetBuf, HEADER_BYTES, FRAME_BYTES)
                 }
@@ -563,15 +699,171 @@ class CallAudioRouter(
         }
     }
 
-    private fun startDownlinkWithJitterBuffer() = thread(name = "SamenVoiceRx", priority = Thread.MAX_PRIORITY) {
+    /**
+     * Phase 4 — مسیر دریافت و پخش صدا در گوشی دوم.
+     *
+     * دریافت شبکه و پخش صدا از هم جدا شده‌اند: اگر write روی AudioTrack کمی بلاک شود،
+     * سوکت از دست نمی‌رود و بسته‌ها گم نمی‌شوند. برای بسته‌های گم‌شده، پخش‌کننده فریم
+     * قبلی را با کاهش تدریجی تکرار می‌کند (PLC) تا صدا بریده و تکه‌تکه نشود.
+     */
+    private fun startDownlinkWithJitterBuffer() {
+        thread(name = "SamenVoiceRx", priority = Thread.MAX_PRIORITY) { receiveLoop() }
+        thread(name = "SamenVoicePlay", priority = Thread.MAX_PRIORITY) { playoutLoop() }
+    }
+
+    private fun receiveLoop() {
+        val rxBuf = ByteArray(HEADER_BYTES + FRAME_BYTES + 64)
+        val packet = DatagramPacket(rxBuf, rxBuf.size)
+        val pending = HashMap<Int, ByteArray>()
+        var nextExpected = 0
+        var haveAnchor = false
+        var lastRxWallTime = System.currentTimeMillis()
+        var jitterMs = 0.0
+
+        while (isStreaming) {
+            try {
+                sharedSocket?.receive(packet) ?: break
+            } catch (_: java.net.SocketTimeoutException) {
+                continue
+            } catch (_: Exception) {
+                break
+            }
+
+            if (packet.address != null) {
+                learnedRemoteAddress = packet.address
+                if (packet.port > 0) learnedRemotePort = packet.port
+            }
+
+            if (packet.length < HEADER_BYTES + FRAME_BYTES) continue
+
+            val bb = ByteBuffer.wrap(packet.data, 0, HEADER_BYTES)
+            if (bb.int != MAGIC_HEADER) continue
+
+            val seq = bb.int
+            val now = System.currentTimeMillis()
+            val gap = (now - lastRxWallTime).toInt().coerceIn(5, 250)
+            lastRttMs = ((lastRttMs * 3) + gap) / 4
+            lastRxWallTime = now
+            lastRxWallMs = now
+            linkLostNotified = false
+            rxPacketsCount++
+
+            // بافر جیتر تطبیقی: هرچه نوسان ورود بسته‌ها بیشتر، بافر کمی بزرگ‌تر
+            jitterMs = jitterMs * 0.9 + kotlin.math.abs(gap - 20) * 0.1
+            jitterTargetFrames = when {
+                jitterMs > 60 -> 5
+                jitterMs > 34 -> 4
+                jitterMs > 16 -> 3
+                else -> 2
+            }
+
+            val payload = ByteArray(FRAME_BYTES)
+            System.arraycopy(packet.data, HEADER_BYTES, payload, 0, FRAME_BYTES)
+
+            val rms = computeFrameRms(payload, 0, FRAME_BYTES)
+            downlinkEnergyRms = rms
+            if (rms > 150) lastDownlinkSpeechMs = now
+
+            if (!haveAnchor) {
+                nextExpected = seq
+                haveAnchor = true
+            }
+
+            val diff = seq - nextExpected
+            when {
+                diff in 0..64 -> pending[seq] = payload
+                diff > 64 -> {
+                    // جهش بزرگ (اتصال دوباره یا شماره‌گذاری از نو) → همگام‌سازی مجدد
+                    pending.clear()
+                    nextExpected = seq
+                    pending[seq] = payload
+                }
+                else -> lostPacketsCount++
+            }
+
+            while (pending.isNotEmpty()) {
+                val frame = pending.remove(nextExpected) ?: break
+                if (!playbackQueue.offer(frame)) {
+                    playbackQueue.poll()
+                    playbackQueue.offer(frame)
+                    lostPacketsCount++
+                }
+                nextExpected++
+            }
+        }
+    }
+
+    private fun playoutLoop() {
         var player: AudioTrack? = null
         try {
             val hwMin = AudioTrack.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
-            val lowLatencyPlayBuf = (FRAME_BYTES * 3).coerceAtLeast(if (hwMin > 0) minOf(hwMin, FRAME_BYTES * 4) else FRAME_BYTES * 3)
+            val bufBytes = (FRAME_BYTES * 6).coerceAtLeast(
+                if (hwMin > 0) minOf(hwMin, FRAME_BYTES * 8) else FRAME_BYTES * 6
+            )
+            player = createPlayoutTrack(bufBytes) ?: return
+            if (player.state != AudioTrack.STATE_INITIALIZED) return
 
-            player = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try { player.setVolume(1.0f) } catch (_: Exception) {}
+            player.play()
+
+            val silence = ByteArray(FRAME_BYTES)
+            var lastFrame: ByteArray? = null
+            var plcCount = 0
+            var primed = false
+
+            while (isStreaming) {
+                if (!primed) {
+                    // کمی پیش‌بافر تا شروع پخش با کمبود داده همراه نشود
+                    val need = jitterTargetFrames.coerceIn(2, 5)
+                    if (playbackQueue.size < need) {
+                        try { Thread.sleep(10) } catch (_: Exception) {}
+                        continue
+                    }
+                    primed = true
+                }
+
+                playoutLatencyMs = (playbackQueue.size + 4) * 20
+                val frame = playbackQueue.poll(24, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (frame != null) {
+                    player.write(frame, 0, frame.size)
+                    // مرجع AEC دقیقاً همان چیزی است که به بلندگو/گوشی می‌رود
+                    try { echoCanceller?.pushReference(frame, frame.size) } catch (_: Exception) {}
+                    lastFrame = frame
+                    plcCount = 0
+                } else {
+                    val prev = lastFrame
+                    if (prev != null && plcCount < 4) {
+                        plcCount++
+                        val att = 1.0f - 0.22f * plcCount
+                        val faded = ByteArray(FRAME_BYTES)
+                        var i = 0
+                        while (i + 1 < prev.size && i + 1 < FRAME_BYTES) {
+                            val s = (((prev[i + 1].toInt() shl 8) or (prev[i].toInt() and 0xFF)).toShort().toInt() * att).toInt()
+                            faded[i] = (s and 0xFF).toByte()
+                            faded[i + 1] = ((s shr 8) and 0xFF).toByte()
+                            i += 2
+                        }
+                        player.write(faded, 0, faded.size)
+                        if (plcCount >= 4) lastFrame = null
+                    } else {
+                        player.write(silence, 0, silence.size)
+                    }
+                    lostPacketsCount++
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { player?.pause() } catch (_: Exception) {}
+            try { player?.flush() } catch (_: Exception) {}
+            try { player?.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun createPlayoutTrack(bufBytes: Int): AudioTrack? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 val attrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -581,108 +873,30 @@ class CallAudioRouter(
                     .setSampleRate(SAMPLE_RATE)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
-                AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(fmt)
-                    .setBufferSizeInBytes(lowLatencyPlayBuf)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                    .build()
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val fmt = AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-                AudioTrack(attrs, fmt, lowLatencyPlayBuf, AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(attrs)
+                        .setAudioFormat(fmt)
+                        .setBufferSizeInBytes(bufBytes)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                        .build()
+                } else {
+                    AudioTrack(
+                        attrs, fmt, bufBytes, AudioTrack.MODE_STREAM,
+                        AudioManager.AUDIO_SESSION_ID_GENERATE
+                    )
+                }
             } else {
                 @Suppress("DEPRECATION")
                 AudioTrack(
                     AudioManager.STREAM_VOICE_CALL, SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                    lowLatencyPlayBuf, AudioTrack.MODE_STREAM
+                    bufBytes, AudioTrack.MODE_STREAM
                 )
             }
-
-            val rxBuf = ByteArray(HEADER_BYTES + FRAME_BYTES + 64)
-            val packet = DatagramPacket(rxBuf, rxBuf.size)
-            val jitterBuffer = TreeMap<Int, ByteArray>()
-            var nextExpectedSeq = -1
-            var lastRxWallTime = System.currentTimeMillis()
-
-            player.play()
-
-            while (isStreaming) {
-                try {
-                    sharedSocket?.receive(packet) ?: break
-                } catch (_: java.net.SocketTimeoutException) {
-                    continue
-                } catch (_: Exception) {
-                    break
-                }
-
-                if (packet.address != null) {
-                    learnedRemoteAddress = packet.address
-                    if (packet.port > 0) learnedRemotePort = packet.port
-                }
-
-                if (packet.length >= HEADER_BYTES + FRAME_BYTES) {
-                    val bb = ByteBuffer.wrap(packet.data, 0, HEADER_BYTES)
-                    val magic = bb.int
-                    if (magic == MAGIC_HEADER) {
-                        val seq = bb.int
-                        val now = System.currentTimeMillis()
-                        val gap = (now - lastRxWallTime).toInt().coerceIn(5, 250)
-                        lastRttMs = ((lastRttMs * 3) + gap) / 4
-                        lastRxWallTime = now
-                        rxPacketsCount++
-
-                        val payload = ByteArray(FRAME_BYTES)
-                        System.arraycopy(packet.data, HEADER_BYTES, payload, 0, FRAME_BYTES)
-
-                        val rms = computeFrameRms(payload, 0, FRAME_BYTES)
-                        downlinkEnergyRms = rms
-                        if (rms > 150) {
-                            lastDownlinkSpeechMs = now
-                        }
-
-                        if (nextExpectedSeq == -1) {
-                            nextExpectedSeq = seq
-                        }
-                        if (seq >= nextExpectedSeq) {
-                            jitterBuffer[seq] = payload
-                        }
-
-                        while (jitterBuffer.size > 2) {
-                            val dropped = jitterBuffer.pollFirstEntry() ?: break
-                            lostPacketsCount++
-                            nextExpectedSeq = dropped.key + 1
-                        }
-
-                        if (!jitterBuffer.containsKey(nextExpectedSeq) && jitterBuffer.size >= 2) {
-                            val firstAvail = jitterBuffer.firstKey()
-                            lostPacketsCount += (firstAvail - nextExpectedSeq).coerceAtLeast(1)
-                            nextExpectedSeq = firstAvail
-                        }
-
-                        while (jitterBuffer.containsKey(nextExpectedSeq)) {
-                            val frame = jitterBuffer.remove(nextExpectedSeq) ?: break
-                            player.write(frame, 0, frame.size)
-                            nextExpectedSeq++
-                        }
-                    }
-                } else if (packet.length > 0) {
-                    player.write(packet.data, 0, packet.length)
-                }
-            }
         } catch (_: Exception) {
-        } finally {
-            try { player?.stop() } catch (_: Exception) {}
-            try { player?.release() } catch (_: Exception) {}
+            null
         }
     }
 
@@ -694,6 +908,14 @@ class CallAudioRouter(
                 val total = rxPacketsCount + lostPacketsCount
                 val lossPct = if (total > 0) ((lostPacketsCount * 100L) / total).toInt().coerceIn(0, 100) else 0
                 onStatsUpdated?.invoke(lastRttMs, lossPct, rxPacketsCount, txPacketsCount)
+
+                // نگهبان پیوند: اگر بیش از ۲.۵ ثانیه هیچ بستهٔ صوتی نرسد، قطع اعلام می‌شود
+                val silentMs = System.currentTimeMillis() - lastRxWallMs
+                if (silentMs > 2500L && rxPacketsCount > 0 && !linkLostNotified) {
+                    linkLostNotified = true
+                    linkStateLabel = "قطع جریان صوت (${silentMs / 1000}s) — تلاش برای اتصال مجدد"
+                    try { onLinkLost?.invoke() } catch (_: Exception) {}
+                }
             } catch (_: Exception) {}
         }
     }
@@ -701,6 +923,17 @@ class CallAudioRouter(
     fun stopCallBridge() {
         isStreaming = false
         unregisterBluetoothAutoSwitch()
+        try { echoCanceller?.reset() } catch (_: Exception) {}
+        echoCanceller = null
+        noiseGate = null
+        aecActive = false
+        aecErleDb = 0f
+        try { LocalNetworkGuard.stopMonitor(context, linkMonitorToken) } catch (_: Exception) {}
+        linkMonitorToken = null
+        try { LocalNetworkGuard.releaseProcess(context) } catch (_: Exception) {}
+        try { downlinkCapture?.release() } catch (_: Exception) {}
+        downlinkCapture = null
+        playbackQueue.clear()
         try { sharedSocket?.close() } catch (_: Exception) {}
         sharedSocket = null
         try {

@@ -8,35 +8,65 @@ import org.json.JSONObject
 
 class CallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+        try {
+            if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
 
-        val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-        @Suppress("DEPRECATION")
-        val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+            val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
+            @Suppress("DEPRECATION")
+            val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
 
-        when (state) {
-            TelephonyManager.EXTRA_STATE_RINGING -> {
-                val num = if (!incomingNumber.isNullOrBlank()) incomingNumber else "شماره ناشناس"
-                val payload = JSONObject().apply {
-                    put("type", "INCOMING_CALL")
-                    put("number", num)
-                    put("timestamp", System.currentTimeMillis())
+            when (state) {
+                TelephonyManager.EXTRA_STATE_RINGING -> {
+                    val num = if (!incomingNumber.isNullOrBlank()) incomingNumber else "شماره ناشناس"
+                    val isSecond = CallWaitingManager.onRinging(context, num)
+                    if (isSecond) {
+                        val waiting = JSONObject().apply {
+                            put("type", "CALL_WAITING")
+                            put("number", num)
+                            put("name", try { ContactsManager(context).resolveName(num) } catch (_: Exception) { "" })
+                            put("activeNumber", CallWaitingManager.activeNumber(context))
+                            put("timestamp", System.currentTimeMillis())
+                        }
+                        HostBridgeService.forwardEvent(waiting.toString())
+                        CallWaitingManager.waitingInfo(context)?.let { SamenNotifier.showCallWaiting(context, it) }
+                    } else {
+                        val payload = JSONObject().apply {
+                            put("type", "INCOMING_CALL")
+                            put("number", num)
+                            put("timestamp", System.currentTimeMillis())
+                        }
+                        HostBridgeService.forwardEvent(payload.toString())
+                    }
                 }
-                HostBridgeService.forwardEvent(payload.toString())
-            }
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
-                val payload = JSONObject().apply {
-                    put("type", "CALL_ACTIVE")
-                    put("number", incomingNumber ?: "")
+                TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                    val waiting = CallWaitingManager.waitingInfo(context)
+                    if (waiting != null) {
+                        CallWaitingManager.markActive(context, waiting.number)
+                        CallWaitingManager.clearWaiting(context)
+                        SamenNotifier.cancelWaiting(context)
+                    } else if (!CallWaitingManager.isCallActive(context)) {
+                        CallWaitingManager.markActive(context, incomingNumber ?: "")
+                    }
+                    val payload = JSONObject().apply {
+                        put("type", "CALL_ACTIVE")
+                        put("number", incomingNumber ?: "")
+                    }
+                    HostBridgeService.forwardEvent(payload.toString())
                 }
-                HostBridgeService.forwardEvent(payload.toString())
-            }
-            TelephonyManager.EXTRA_STATE_IDLE -> {
-                val payload = JSONObject().apply {
-                    put("type", "CALL_ENDED")
+                TelephonyManager.EXTRA_STATE_IDLE -> {
+                    val wasActive = CallWaitingManager.isCallActive(context)
+                    CallWaitingManager.markIdle(context)
+                    SamenNotifier.cancelWaiting(context)
+                    val payload = JSONObject().apply {
+                        put("type", "CALL_ENDED")
+                    }
+                    HostBridgeService.forwardEvent(payload.toString())
+                    if (wasActive) {
+                        try { MissedCallManager.refresh(context, notify = true) } catch (_: Exception) {}
+                    }
                 }
-                HostBridgeService.forwardEvent(payload.toString())
             }
+        } catch (_: Exception) {
         }
     }
 }

@@ -1,0 +1,527 @@
+package com.bridge.itell
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.os.SystemClock
+import java.io.BufferedOutputStream
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/**
+ * Samen Pro 9.1 — ضبط واقعی صدای مخاطب (Downlink) روی گوشی اول.
+ *
+ * چرا این فایل لازم است؟
+ *   روی اندروید، ضبط صدای تماس (VOICE_DOWNLINK / VOICE_CALL) نیازمند مجوز سیستمی
+ *   CAPTURE_AUDIO_OUTPUT است. یک برنامه معمولی این مجوز را نمی‌گیرد؛ AudioRecord
+ *   یا اصلاً INITIALIZED نمی‌شود یا بدون خطا «سکوت کامل» برمی‌گرداند. نتیجه:
+ *   کد قبلی بی‌صدا به VOICE_COMMUNICATION (میکروفون خود J2) برمی‌گشت و گوشی دوم
+ *   به‌جای صدای مخاطب، سکوت/اکوی میکروفون J2 را می‌شنید.
+ *
+ * راه‌حل:
+ *   1) یک کلاس کمکی (RootAudioHelper) داخل همین APK وجود دارد.
+ *   2) با Root، همان APK از طریق app_process به‌صورت uid=0 اجرا می‌شود.
+ *      سیاست صوتی اندروید برای uid=0 مجوز CAPTURE_AUDIO_OUTPUT را می‌پذیرد،
+ *      بنابراین HAL واقعی دستگاه (Exynos 3475 روی J2) جریان Downlink را می‌دهد.
+ *   3) PCM خام از stdout همان پروسه خوانده می‌شود؛ هیچ فایل موقتی روی حافظه
+ *      نوشته نمی‌شود و هیچ کنترل میکسری تغییر نمی‌کند.
+ *   4) اگر Root موجود نباشد یا همه منابع ساکت باشند، صریحاً MIC اعلام می‌شود
+ *      (نه Downlink) تا هیچ‌وقت مسیر جایگزین به‌عنوان موفقیت گزارش نشود.
+ */
+class DownlinkCapture(
+    private val context: Context,
+    private val onState: ((String) -> Unit)? = null
+) {
+
+    companion object {
+        const val RATE = 16000
+        const val FRAME_BYTES = 640 // 20ms @ 16kHz 16-bit mono
+
+        private const val PROBE_MS = 3200L
+        private const val HELPER_READY_MS = 4500L
+
+        @Volatile private var rootChecked = false
+        @Volatile private var rootGranted = false
+
+        /** بررسی یک‌باره Root؛ نتیجه کش می‌شود تا هر بار پنجره SuperSU باز نشود. */
+        fun hasRoot(): Boolean {
+            if (rootChecked) return rootGranted
+            synchronized(this) {
+                if (rootChecked) return rootGranted
+                var ok = false
+                var proc: Process? = null
+                try {
+                    proc = ProcessBuilder("su", "-c", "id").redirectErrorStream(true).start()
+                    val reader = BufferedReader(InputStreamReader(proc.inputStream))
+                    val deadline = SystemClock.elapsedRealtime() + 6000
+                    val sb = StringBuilder()
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        val line = try { reader.readLine() } catch (_: Throwable) { null } ?: break
+                        sb.append(line)
+                        if (line.contains("uid=0")) break
+                    }
+                    ok = sb.contains("uid=0")
+                    try { proc.waitFor() } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                    ok = false
+                } finally {
+                    try { proc?.destroy() } catch (_: Throwable) {}
+                }
+                rootGranted = ok
+                rootChecked = true
+                return ok
+            }
+        }
+
+        fun resetRootCache() {
+            rootChecked = false
+            rootGranted = false
+        }
+    }
+
+    /** برچسب منبع فعال؛ برای نمایش در UI و گزارش‌ها. */
+    @Volatile var activeLabel: String = "غیرفعال"
+        private set
+
+    /** true فقط اگر جریان از مسیر واقعی تماس (نه میکروفون) آمده باشد. */
+    @Volatile var isRealDownlink: Boolean = false
+        private set
+
+    @Volatile var lastPeak: Int = 0
+        private set
+
+    @Volatile var lastRms: Int = 0
+        private set
+
+    @Volatile var lastDbFs: Double = -90.0
+        private set
+
+    @Volatile private var running = false
+    @Volatile private var currentSource: Source? = null
+    private var worker: Thread? = null
+    private val queue = ArrayBlockingQueue<ByteArray>(16)
+
+    private fun state(msg: String) {
+        activeLabel = msg
+        try { onState?.invoke(msg) } catch (_: Throwable) {}
+    }
+
+    fun start() {
+        if (running) return
+        running = true
+        worker = thread(name = "SamenDownlinkCap", priority = Thread.MAX_PRIORITY) {
+            try {
+                pump()
+            } catch (_: Throwable) {
+                state("خطای ضبط: متوقف شد")
+            }
+        }
+    }
+
+    /**
+     * خواندن یک فریم ۲۰ میلی‌ثانیه‌ای.
+     * @return تعداد بایت نوشته‌شده در dst، یا ۰ اگر در بازه timeout داده‌ای نرسید.
+     */
+    fun readFrame(dst: ByteArray, timeoutMs: Long = 300L): Int {
+        val frame = queue.poll(timeoutMs, TimeUnit.MILLISECONDS) ?: return 0
+        val n = minOf(dst.size, frame.size)
+        System.arraycopy(frame, 0, dst, 0, n)
+        return n
+    }
+
+    fun release() {
+        running = false
+        try { worker?.interrupt() } catch (_: Throwable) {}
+        val src = currentSource
+        currentSource = null
+        try { src?.close() } catch (_: Throwable) {}
+        queue.clear()
+        activeLabel = "غیرفعال"
+    }
+
+    // ------------------------------------------------------------------ pump
+
+    private data class Cand(val label: String, val source: Int, val viaRoot: Boolean)
+
+    private fun candidates(): List<Cand> {
+        val list = ArrayList<Cand>(4)
+        if (hasRoot()) {
+            list += Cand("VOICE_DOWNLINK (Root)", 3, true)   // MediaRecorder.AudioSource.VOICE_DOWNLINK
+            list += Cand("VOICE_CALL (Root)", 4, true)       // هر دو جهت
+            list += Cand("VOICE_UPLINK (Root)", 2, true)     // فقط صدای مودم
+        }
+        list += Cand("MIC (بدون Downlink)", MediaRecorder.AudioSource.VOICE_COMMUNICATION, false)
+        return list
+    }
+
+    private fun pump() {
+        var attempt = 0
+        while (running) {
+            attempt++
+            var active: Source? = null
+            var activeCand: Cand? = null
+
+            for (cand in candidates()) {
+                if (!running) break
+                state(if (attempt == 1) "در حال آزمون: ${cand.label}" else "تلاش مجدد: ${cand.label}")
+                val src = openCandidate(cand) ?: continue
+                if (probe(src)) {
+                    active = src
+                    activeCand = cand
+                    break
+                }
+                src.close()
+            }
+
+            // اگر هیچ منبعی سیگنال نداد، آخرین گزینه (میکروفون) با برچسب صریح باز می‌شود
+            // تا تماس بی‌صدا نماند؛ اما هرگز Downlink اعلام نمی‌شود.
+            if (active == null && running) {
+                val fallback = LocalSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "MIC (بدون سیگنال Downlink)")
+                if (fallback.open()) {
+                    active = fallback
+                    activeCand = Cand(fallback.label, MediaRecorder.AudioSource.VOICE_COMMUNICATION, false)
+                    state("هشدار: Downlink سیگنال نداد؛ مسیر فعلی ${fallback.label}")
+                }
+            }
+
+            if (active == null) {
+                if (!running) break
+                state("هیچ منبع ضبطی باز نشد؛ تلاش دوباره…")
+                sleepQuiet(1500)
+                continue
+            }
+
+            currentSource = active
+            isRealDownlink = activeCand?.viaRoot == true
+            state(
+                if (isRealDownlink) "فعال: ${activeCand?.label}"
+                else "فعال (جایگزین): ${activeCand?.label}"
+            )
+
+            stream(active)
+
+            currentSource = null
+            try { active.close() } catch (_: Throwable) {}
+            if (running) sleepQuiet(400)
+        }
+        state("غیرفعال")
+    }
+
+    private fun openCandidate(c: Cand): Source? {
+        val src: Source = if (c.viaRoot) HelperSource(c.source, c.label) else LocalSource(c.source, c.label)
+        val opened = if (src is HelperSource) src.open() else (src as LocalSource).open()
+        if (!opened) {
+            try { src.close() } catch (_: Throwable) {}
+            return null
+        }
+        return src
+    }
+
+    /** آیا این منبع در بازه آزمون هرگز سیگنال غیرصفر داد؟ */
+    private fun probe(src: Source): Boolean {
+        val buf = ByteArray(FRAME_BYTES)
+        val deadline = SystemClock.elapsedRealtime() + PROBE_MS
+        while (running && SystemClock.elapsedRealtime() < deadline) {
+            val n = src.read(buf)
+            if (n <= 0) return false
+            if (peakOf(buf, n) > 0) return true
+        }
+        return false
+    }
+
+    private fun stream(src: Source) {
+        val buf = ByteArray(FRAME_BYTES)
+        var deadReads = 0
+        while (running) {
+            val n = src.read(buf)
+            if (n <= 0) {
+                deadReads++
+                if (deadReads > 20) return
+                sleepQuiet(50)
+                continue
+            }
+            deadReads = 0
+            val peak = peakOf(buf, n)
+            lastPeak = peak
+            var sum = 0.0
+            var i = 0
+            while (i + 1 < n) {
+                val s = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+                sum += s.toDouble() * s
+                i += 2
+            }
+            val rms = if (n > 0) sqrt(sum / (n / 2).coerceAtLeast(1)).toInt() else 0
+            lastRms = rms
+            lastDbFs = if (rms < 1) -90.0 else 20.0 * Math.log10(rms / 32768.0)
+
+            val copy = ByteArray(n)
+            System.arraycopy(buf, 0, copy, 0, n)
+            if (!queue.offer(copy)) {
+                queue.poll()
+                queue.offer(copy)
+            }
+        }
+    }
+
+    private fun peakOf(buf: ByteArray, len: Int): Int {
+        var peak = 0
+        var i = 0
+        while (i + 1 < len) {
+            val s = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+            val a = abs(s)
+            if (a > peak) peak = a
+            i += 2
+        }
+        return peak
+    }
+
+    private fun sleepQuiet(ms: Long) {
+        try { Thread.sleep(ms) } catch (_: Throwable) {}
+    }
+
+    // ---------------------------------------------------------------- sources
+
+    private interface Source {
+        fun read(buf: ByteArray): Int
+        fun close()
+    }
+
+    /** خواندن PCM از پروسه Root (app_process) — مسیر واقعی Downlink. */
+    private inner class HelperSource(private val source: Int, val label: String) : Source {
+        private var proc: Process? = null
+        private var stdout: InputStream? = null
+        @Volatile private var ready = false
+        @Volatile private var failure: String? = null
+        @Volatile private var stderrThread: Thread? = null
+
+        fun open(): Boolean {
+            val apk = context.applicationInfo.sourceDir
+            if (apk.isNullOrBlank()) return false
+            // مسیر APK ممکن است فاصله داشته باشد؛ با کوتیشن امن می‌شود.
+            val safeApk = apk.replace("'", "'\\''")
+            val cmd = "exec app_process -Djava.class.path='$safeApk' /system/bin " +
+                "com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
+            return try {
+                val p = ProcessBuilder("su", "-c", cmd).start()
+                proc = p
+                stdout = p.inputStream
+                stderrThread = thread(name = "SamenDownlinkCapErr", isDaemon = true) {
+                    try {
+                        val reader = BufferedReader(InputStreamReader(p.errorStream))
+                        var line = reader.readLine()
+                        while (line != null) {
+                            when {
+                                line.contains("SAMEN-DL READY") -> ready = true
+                                line.contains("SAMEN-DL EXIT") ||
+                                    line.contains("SAMEN-DL INIT_FAIL") ||
+                                    line.contains("SAMEN-DL START_FAIL") ||
+                                    line.contains("SAMEN-DL READ_FAIL") -> failure = line
+                            }
+                            line = reader.readLine()
+                        }
+                    } catch (_: Throwable) {}
+                }
+                val deadline = SystemClock.elapsedRealtime() + HELPER_READY_MS
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (ready) return true
+                    if (failure != null) break
+                    if (!p.isAlive) break
+                    sleepQuiet(50)
+                }
+                false
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        override fun read(buf: ByteArray): Int {
+            val input = stdout ?: return -1
+            return try {
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n <= 0) {
+                        if (total == 0) return -1
+                        break
+                    }
+                    total += n
+                }
+                total
+            } catch (_: Throwable) {
+                -1
+            }
+        }
+
+        override fun close() {
+            try { stdout?.close() } catch (_: Throwable) {}
+            try { proc?.destroy() } catch (_: Throwable) {}
+            try {
+                val p = proc
+                if (p != null && p.isAlive) {
+                    p.waitFor(300, TimeUnit.MILLISECONDS)
+                    if (p.isAlive) p.destroy()
+                }
+            } catch (_: Throwable) {}
+            stdout = null
+            proc = null
+        }
+    }
+
+    /** ضبط درون‌برنامه‌ای (میکروفون یا هر منبعی که مجوزش را داریم). */
+    private inner class LocalSource(private val source: Int, val label: String) : Source {
+        private var rec: AudioRecord? = null
+
+        fun open(): Boolean {
+            return try {
+                val min = AudioRecord.getMinBufferSize(
+                    RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                val bufBytes = maxOf(if (min > 0) min else FRAME_BYTES * 4, FRAME_BYTES * 4)
+                val r = AudioRecord(
+                    source, RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, bufBytes
+                )
+                if (r.state != AudioRecord.STATE_INITIALIZED) {
+                    try { r.release() } catch (_: Throwable) {}
+                    return false
+                }
+                r.startRecording()
+                if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    try { r.release() } catch (_: Throwable) {}
+                    return false
+                }
+                rec = r
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        override fun read(buf: ByteArray): Int {
+            val r = rec ?: return -1
+            return try {
+                var total = 0
+                while (total < buf.size) {
+                    val n = r.read(buf, total, buf.size - total)
+                    if (n <= 0) {
+                        if (total == 0) return -1
+                        break
+                    }
+                    total += n
+                }
+                total
+            } catch (_: Throwable) {
+                -1
+            }
+        }
+
+        override fun close() {
+            val r = rec
+            rec = null
+            try { r?.stop() } catch (_: Throwable) {}
+            try { r?.release() } catch (_: Throwable) {}
+        }
+    }
+}
+
+/**
+ * کلاس کمکی که با app_process و uid=0 اجرا می‌شود.
+ * فقط PCM خام را روی stdout می‌نویسد و وضعیت را روی stderr اعلام می‌کند.
+ */
+object RootAudioHelper {
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val source = args.getOrNull(0)?.toIntOrNull() ?: 3
+        val rate = args.getOrNull(1)?.toIntOrNull() ?: DownlinkCapture.RATE
+        val frame = (args.getOrNull(2)?.toIntOrNull() ?: DownlinkCapture.FRAME_BYTES).coerceIn(320, 8192)
+
+        val out = BufferedOutputStream(FileOutputStream(FileDescriptor.out), 8192)
+        startParentWatchdog()
+
+        var rec: AudioRecord? = null
+        try {
+            val min = AudioRecord.getMinBufferSize(
+                rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            val bufBytes = maxOf(if (min > 0) min else frame * 4, frame * 4)
+            rec = AudioRecord(
+                source, rate, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, bufBytes
+            )
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                System.err.println("SAMEN-DL INIT_FAIL state=${rec.state}")
+                return
+            }
+            rec.startRecording()
+            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                System.err.println("SAMEN-DL START_FAIL state=${rec.recordingState}")
+                return
+            }
+            System.err.println("SAMEN-DL READY src=$source rate=$rate frame=$frame")
+            System.err.flush()
+
+            val buf = ByteArray(frame)
+            while (true) {
+                var got = 0
+                while (got < frame) {
+                    val n = rec.read(buf, got, frame - got)
+                    if (n <= 0) {
+                        System.err.println("SAMEN-DL READ_FAIL n=$n got=$got")
+                        return
+                    }
+                    got += n
+                }
+                out.write(buf)
+                out.flush()
+            }
+        } catch (t: Throwable) {
+            System.err.println("SAMEN-DL EXIT ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            try { rec?.stop() } catch (_: Throwable) {}
+            try { rec?.release() } catch (_: Throwable) {}
+            System.err.println("SAMEN-DL STOPPED")
+            System.err.flush()
+            try { out.flush() } catch (_: Throwable) {}
+            try { out.close() } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * اگر برنامه اصلی بسته شود، ppid این پروسه ۱ می‌شود؛ آن‌وقت خودش خارج می‌شود
+     * تا ضبط در پس‌زمینه رها نشود.
+     */
+    private fun startParentWatchdog() {
+        val t = Thread {
+            while (true) {
+                try {
+                    Thread.sleep(1000)
+                    val stat = File("/proc/self/stat").readText()
+                    val close = stat.lastIndexOf(')')
+                    if (close > 0) {
+                        val parts = stat.substring(close + 2).trim().split(' ')
+                        val ppid = parts.getOrNull(1)?.toIntOrNull() ?: -1
+                        if (ppid <= 1) {
+                            System.err.println("SAMEN-DL ORPHAN")
+                            Runtime.getRuntime().halt(0)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // اگر /proc در دسترس نبود، فقط ادامه بده.
+                }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+    }
+}

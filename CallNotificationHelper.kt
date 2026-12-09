@@ -43,6 +43,15 @@ class CallNotificationHelper : NotificationListenerService() {
             return dispatchHeadsetHookToTelecom(context, svc)
         }
 
+        /**
+         * رد کردن تماسِ در حال زنگ (تماس دوم) با کلیک روی دکمهٔ رد سیستم.
+         * فقط کلیدواژه‌های «رد/Decline/Reject» بررسی می‌شوند تا تماس فعال قطع نشود.
+         */
+        fun rejectRingingCall(): Boolean {
+            val svc = instance ?: return false
+            return clickCallNotificationAction(svc, listOf("decline", "reject", "رد", "دور انداختن"))
+        }
+
         private fun dispatchHeadsetHookToTelecom(context: Context, svc: CallNotificationHelper): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return false
             return try {
