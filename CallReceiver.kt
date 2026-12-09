@@ -11,7 +11,7 @@ class CallReceiver : BroadcastReceiver() {
         try {
             // فقط گوشی اول (میزبان سیم‌کارت) وضعیت تماس را پردازش می‌کند.
             // این کار از نمایش رابط تکراری روی گوشی دوم جلوگیری می‌کند.
-            val role = context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("device_role", RoleOnboardingManager.ROLE_CLIENT)
+            val role = context.getSharedPreferences("samen_pro_role_v6", Context.MODE_PRIVATE).getInt("device_role", RoleOnboardingManager.ROLE_CLIENT)
             if (role != RoleOnboardingManager.ROLE_HOST) return
             if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
 
