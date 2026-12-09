@@ -612,6 +612,9 @@ class HostBridgeService : Service() {
                 }
                 "CMD_ANSWER_CALL" -> answerCallCompat()
                 "CMD_END_CALL" -> endCallCompat()
+                "CMD_REJECT_CALL" -> rejectWaitingCallCompat()
+                "CMD_HOLD_CALL" -> holdCallCompat()
+                "CMD_SWAP_CALLS" -> swapCallsCompat()
                 "CMD_DELETE_CALLLOG" -> deleteCallLogCompat(json)
                 "CMD_DELETE_SMS" -> deleteSmsCompat(json)
                 "CMD_FIND_HOST" -> ringHostLoudly()
@@ -1046,6 +1049,26 @@ class HostBridgeService : Service() {
             callAudioRouter = null
             onHostLog?.invoke("تماس از گوشی دوم قطع شد.")
         }
+    }
+
+    private fun rejectWaitingCallCompat() {
+        val ok = try { CallNotificationHelper.rejectRingingCall() } catch (_: Exception) { false }
+        if (ok) {
+            CallWaitingManager.clearWaiting(this)
+            sendFeedback("تماس دوم رد شد. تماس اول ادامه دارد.")
+        } else {
+            sendFeedback("رد تماس دوم ممکن نشد. مجوز Notification Listener گوشی اول را بررسی کنید.")
+        }
+    }
+
+    private fun holdCallCompat() {
+        // نگه‌داشتن تماس روی Android 5.1 بدون نقش Dialer عمومی نیست؛
+        // شبکه هنگام پاسخ به تماس دوم معمولاً تماس اول را خودکار Hold می‌کند.
+        sendFeedback("پاسخ به تماس دوم انجام شد. اگر اپراتور از Call Waiting پشتیبانی کند، تماس اول در انتظار می‌ماند.")
+    }
+
+    private fun swapCallsCompat() {
+        sendFeedback("جابه‌جایی بین تماس‌ها در این نسخه نیازمند نقش Dialer پیش‌فرض روی گوشی اول است.")
     }
 
     /**

@@ -106,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inCallWaitingPanel: LinearLayout
     private lateinit var inCallWaitingName: TextView
     private lateinit var inCallWaitingNumber: TextView
+    private lateinit var inCallWaitingActive: TextView
     private var selectedAudioRoute: Int = CallAudioRouter.ROUTE_EARPIECE
 
     // تب‌ها
@@ -1221,6 +1222,7 @@ class MainActivity : AppCompatActivity() {
                     if (::inCallWaitingPanel.isInitialized) {
                         inCallWaitingName.text = if (name.isNotBlank()) name else number
                         inCallWaitingNumber.text = "\u2066\u200E$number\u2069"
+                        if (::inCallWaitingActive.isInitialized) inCallWaitingActive.text = "مکالمه فعال: ${activeNumber.ifBlank { "مخاطب" }}"
                         inCallWaitingPanel.visibility = View.VISIBLE
                     }
                     if (::inCallStatus.isInitialized) {
@@ -2281,8 +2283,15 @@ class MainActivity : AppCompatActivity() {
             setTextColor(SamenGlass.TEXT_MUTED)
             textDirection = View.TEXT_DIRECTION_LTR
         }
+        inCallWaitingActive = TextView(this).apply {
+            text = ""
+            textSize = 11.5f
+            setTextColor(colGreen)
+            setPadding(0, dp(2), 0, dp(6))
+        }
         inCallWaitingPanel.addView(inCallWaitingName)
         inCallWaitingPanel.addView(inCallWaitingNumber)
+        inCallWaitingPanel.addView(inCallWaitingActive)
         val waitBtns = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(10), 0, 0)
@@ -2300,15 +2309,15 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener { onClick() }
         }
-        waitBtns.addView(waitBtn("پاسخ", colGreen) {
+        waitBtns.addView(waitBtn("انتظار و پاسخ", colGreen) {
             ClientBridgeService.stopRingtone()
             sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
             SamenNotifier.cancelWaiting(this)
             inCallWaitingPanel.visibility = View.GONE
             inCallStatus.text = "در حال اتصال به تماس دوم..."
         })
-        waitBtns.addView(waitBtn("رد", colRed) {
-            sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+        waitBtns.addView(waitBtn("رد تماس", colRed) {
+            sendEncryptedToHost(JSONObject().put("type", "CMD_REJECT_CALL").toString())
             SamenNotifier.cancelWaiting(this)
             inCallWaitingPanel.visibility = View.GONE
             inCallStatus.text = "تماس دوم رد شد"

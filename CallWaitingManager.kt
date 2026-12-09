@@ -38,7 +38,22 @@ object CallWaitingManager {
 
     class WaitingInfo(val number: String, val name: String, val activeNumber: String, val since: Long)
 
+    enum class CallPhase { IDLE, RINGING, ACTIVE, ACTIVE_WITH_SECOND_CALL, HOLDING, SWITCHING, DISCONNECTED }
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun callState(context: Context): CallPhase {
+        val p = prefs(context)
+        val active = p.getBoolean(KEY_ACTIVE, false)
+        val waiting = p.getString(KEY_WAITING_NUMBER, "") ?: ""
+        return when {
+            waiting.isNotBlank() -> CallPhase.ACTIVE_WITH_SECOND_CALL
+            active -> CallPhase.ACTIVE
+            else -> CallPhase.IDLE
+        }
+    }
+
+    fun state(context: Context): CallPhase = callState(context)
 
     fun isCallActive(context: Context): Boolean = prefs(context).getBoolean(KEY_ACTIVE, false)
 

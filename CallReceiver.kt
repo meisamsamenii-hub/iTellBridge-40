@@ -9,6 +9,10 @@ import org.json.JSONObject
 class CallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try {
+            // فقط گوشی اول (میزبان سیم‌کارت) وضعیت تماس را پردازش می‌کند.
+            // این کار از نمایش رابط تکراری روی گوشی دوم جلوگیری می‌کند.
+            val role = context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("device_role", RoleOnboardingManager.ROLE_CLIENT)
+            if (role != RoleOnboardingManager.ROLE_HOST) return
             if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
 
             val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
