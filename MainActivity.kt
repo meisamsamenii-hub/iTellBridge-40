@@ -1039,6 +1039,27 @@ class MainActivity : AppCompatActivity() {
             isClickable = true; isFocusable = true
         }
         val card = cardContainer()
+        val rolePrefs = getSharedPreferences("samen_pro_role_v6", Context.MODE_PRIVATE)
+        val role = rolePrefs.getInt("device_role", 0)
+        if (role == 2) {
+            // Secondary phone pairing flow
+            card.addView(TextView(this).apply { text = "🔒 فعال‌سازی گوشی دوم"; textSize = 20f; setTextColor(colText); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER })
+            val pairInput = styledInput("کد Pairing از گوشی اول")
+            card.addView(pairInput)
+            val statusTxt = TextView(this).apply { text = "کد Pairing را از گوشی اول دریافت و اینجا وارد کنید."; textSize = 12f; setTextColor(colAmber); gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(10)) }
+            card.addView(statusTxt)
+            card.addView(styledButton("🔗 فعال‌سازی گوشی دوم", colGreen) {
+                statusTxt.text = "در حال فعال‌سازی..."
+                licenseManager.registerSecondary(pairInput.text.toString().trim()) { ok, msg ->
+                    runOnUiThread {
+                        statusTxt.text = msg
+                        if (ok) { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); recreate() }
+                    }
+                }
+            }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(8), 0, 0) } })
+            overlay.addView(card)
+            return overlay
+        }
         card.addView(TextView(this).apply {
             text = "🔒 فعال‌سازی Samen Pro"; textSize = 20f; setTextColor(colText); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
         })

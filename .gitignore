@@ -16,3 +16,7 @@ captures/
 
 # سیستم
 .DS_Store
+
+# Node
+backend/node_modules/
+node_modules/
