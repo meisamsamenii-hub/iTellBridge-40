@@ -1706,7 +1706,7 @@ class SmsUiManager(
 
     private fun formatTime(ts: Long): String {
         if (ts <= 0L) return ""
-        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
+        return SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(ts))
     }
 
     private fun avatarColor(seed: String): Int {
