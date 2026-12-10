@@ -5,7 +5,13 @@ import android.provider.ContactsContract
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class ContactItem(val name: String, val phone: String, val isFavorite: Boolean = false)
+data class ContactItem(
+    val name: String,
+    val phone: String,
+    val isFavorite: Boolean = false,
+    /** "host" = received from the first phone, "this" = saved/imported on this phone. */
+    val source: String = ""
+)
 
 class ContactsManager(private val context: Context) {
     private val prefs = context.getSharedPreferences("itell_contacts_v3", Context.MODE_PRIVATE)
@@ -23,7 +29,8 @@ class ContactsManager(private val context: Context) {
                     ContactItem(
                         name = obj.optString("name"),
                         phone = obj.optString("phone"),
-                        isFavorite = obj.optBoolean("fav", false)
+                        isFavorite = obj.optBoolean("fav", false),
+                        source = obj.optString("src", "")
                     )
                 )
             }
@@ -39,18 +46,34 @@ class ContactsManager(private val context: Context) {
             obj.put("name", c.name)
             obj.put("phone", c.phone)
             obj.put("fav", c.isFavorite)
+            obj.put("src", c.source)
             arr.put(obj)
         }
         prefs.edit().putString(keyContacts, arr.toString()).apply()
     }
 
-    fun addContact(name: String, phone: String, isFav: Boolean = false) {
+    fun addContact(name: String, phone: String, isFav: Boolean = false, source: String = "this") {
         val list = getContacts()
         val clean = normalizePhone(phone)
         val existingFav = list.firstOrNull { normalizePhone(it.phone) == clean }?.isFavorite ?: isFav
         list.removeAll { normalizePhone(it.phone) == clean }
-        list.add(0, ContactItem(name.trim(), phone.trim(), isFav || existingFav))
+        list.add(0, ContactItem(name.trim(), phone.trim(), isFav || existingFav, source))
         saveContacts(list)
+    }
+
+    /** Changes only the name. Keeps the phone, favourite flag, source and list order. */
+    fun updateContactName(phone: String, newName: String): Boolean {
+        val clean = normalizePhone(phone)
+        val list = getContacts()
+        var changed = false
+        val updated = list.map {
+            if (normalizePhone(it.phone) == clean) {
+                changed = true
+                it.copy(name = newName.trim())
+            } else it
+        }
+        if (changed) saveContacts(updated)
+        return changed
     }
 
     fun toggleFavorite(phone: String) {
@@ -79,7 +102,7 @@ class ContactsManager(private val context: Context) {
             val phone = obj.optString("phone").trim()
             val norm = normalizePhone(phone)
             if (name.isNotBlank() && norm.length >= 4 && !map.containsKey(norm)) {
-                val item = ContactItem(name, phone, false)
+                val item = ContactItem(name, phone, false, "host")
                 existing.add(item)
                 map[norm] = item
                 added++
@@ -122,7 +145,7 @@ class ContactsManager(private val context: Context) {
                     val num = if (numIdx >= 0) it.getString(numIdx) ?: "" else ""
                     val norm = normalizePhone(num)
                     if (name.isNotBlank() && norm.length >= 4 && !existingNumbers.contains(norm)) {
-                        existing.add(ContactItem(name.trim(), num.trim(), false))
+                        existing.add(ContactItem(name.trim(), num.trim(), false, "this"))
                         existingNumbers.add(norm)
                         added++
                     }

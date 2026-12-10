@@ -51,7 +51,8 @@ class IOS27Dialer(
         }
         root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            // The keypad is always left-to-right (1 2 3 / 4 5 6 ...), like a phone keypad.
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             setPadding(dp(20), dp(8), dp(20), dp(26))
         }
 
@@ -62,6 +63,8 @@ class IOS27Dialer(
             setPadding(0, 0, 0, dp(6))
         }
         topRow.addView(IOS27.title(context, "شماره‌گیر", 26f).apply {
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.START
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         val simChip = LinearLayout(context).apply {
@@ -89,6 +92,8 @@ class IOS27Dialer(
             text = "تماس از سیم‌کارت گوشی اول"
             textSize = 12f
             setTextColor(IOS27.dim(context))
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.START
             setPadding(dp(2), 0, dp(2), dp(10))
         })
 
@@ -98,12 +103,16 @@ class IOS27Dialer(
             textSize = 34f
             setTextColor(IOS27.text(context))
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            gravity = Gravity.CENTER
+            // Left aligned LTR box: the first digit appears on the left and the
+            // cursor grows to the right, so +98 numbers keep their order.
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
             textDirection = View.TEXT_DIRECTION_LTR
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             letterSpacing = 0.03f
             minHeight = dp(56)
             isSingleLine = true
-            setPadding(dp(4), dp(8), dp(4), dp(4))
+            ellipsize = android.text.TextUtils.TruncateAt.START
+            setPadding(dp(6), dp(8), dp(6), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -114,8 +123,9 @@ class IOS27Dialer(
             text = "شماره را وارد کنید یا از پیشنهادها انتخاب کنید"
             textSize = 11.5f
             setTextColor(IOS27.dim(context))
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(10))
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.START
+            setPadding(dp(6), 0, 0, dp(10))
             id = View.generateViewId()
         })
 
@@ -128,6 +138,7 @@ class IOS27Dialer(
         }
         suggestionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER
             setPadding(dp(2), 0, dp(2), dp(6))
         }
@@ -137,6 +148,7 @@ class IOS27Dialer(
         // ---------- Keypad ----------
         keypad = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, dp(2), 0, dp(4))
             layoutParams = LinearLayout.LayoutParams(
@@ -152,6 +164,7 @@ class IOS27Dialer(
         for (row in keys) {
             val rowView = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 gravity = Gravity.CENTER
                 setPadding(0, dp(5), 0, dp(5))
             }
@@ -165,6 +178,7 @@ class IOS27Dialer(
         // ---------- Call + delete ----------
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER
             setPadding(0, dp(8), 0, dp(16))
         }
@@ -198,16 +212,23 @@ class IOS27Dialer(
         })
         IOS27.press(deleteBtn)
 
-        actionRow.addView(deleteBtn)
-        actionRow.addView(callBtn)
+        // iPhone keypad order: empty slot on the left, call in the centre, delete on the right.
         actionRow.addView(View(context).apply {
             layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
         })
+        actionRow.addView(callBtn)
+        actionRow.addView(deleteBtn)
         root.addView(actionRow)
 
         // ---------- Recents ----------
-        root.addView(IOS27.label(context, "شماره‌های اخیر"))
-        recentsBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(IOS27.label(context, "شماره‌های اخیر").apply {
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.START
+        })
+        recentsBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
         root.addView(recentsBox)
 
         scroll.addView(root)
@@ -278,7 +299,9 @@ class IOS27Dialer(
     private fun refreshDisplay() {
         if (!::numberBufferTv.isInitialized) return
         val raw = numberBuffer.toString()
+        // Bidi isolation (LRI ... PDI + LRM) keeps +98 numbers stable inside an RTL app.
         numberBufferTv.text = if (raw.isEmpty()) "" else "\u2066\u200E$raw\u2069"
+        numberBufferTv.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         refreshSuggestions(raw)
     }
 
@@ -314,6 +337,7 @@ class IOS27Dialer(
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = IOS27.withRipple(IOS27.glass(context, 20), 0x26FFFFFF)
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 setPadding(dp(10), dp(6), dp(12), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -334,6 +358,7 @@ class IOS27Dialer(
                 textSize = 11.5f
                 setTextColor(IOS27.text(context))
                 typeface = IOS27.fontTitle()
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             })
             col.addView(TextView(context).apply {
                 text = "\u2066\u200E$phone\u2069"
@@ -383,6 +408,7 @@ class IOS27Dialer(
             if (index > 0) card.addView(IOS27.hairline(context))
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(14), dp(11), dp(14), dp(11))
                 isClickable = true
@@ -404,6 +430,7 @@ class IOS27Dialer(
                 textSize = 14f
                 setTextColor(IOS27.text(context))
                 typeface = IOS27.fontTitle()
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 maxLines = 1
             })
             col.addView(TextView(context).apply {
@@ -411,6 +438,7 @@ class IOS27Dialer(
                 textSize = 11.5f
                 setTextColor(IOS27.dim(context))
                 textDirection = View.TEXT_DIRECTION_LTR
+                gravity = Gravity.START
                 maxLines = 1
             })
             row.addView(col)

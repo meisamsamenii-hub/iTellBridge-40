@@ -144,6 +144,15 @@ class MainActivity : AppCompatActivity() {
     // کنترل‌های تب مخاطبین و گزارشات
     private lateinit var contactSearchInput: EditText
     private lateinit var contactsListContainer: LinearLayout
+    private lateinit var contactsScroll: ScrollView
+    private lateinit var contactIndexStrip: LinearLayout
+    private lateinit var contactCountLabel: TextView
+    private lateinit var contactSortChip: TextView
+    private val contactFilterChips = mutableListOf<TextView>()
+    private val contactsLetterTargets = LinkedHashMap<String, View>()
+    private var contactsFilter = 0
+    private var contactsSort = 0
+    private var contactsLastSig = ""
     private lateinit var logText: TextView
 
     private val callTimerRunnable = object : Runnable {
@@ -872,30 +881,58 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ==================== تب ۴: مخاطبین ====================
+    // چیدمان این صفحه مستقل از RTL بقیهٔ برنامه، LTR است: آواتار در چپ، شماره‌ها
+    // LTR و چپ‌چین. نام‌های فارسی با Bidi طبیعی خودشان راست‌به‌چپ دیده می‌شوند.
     private fun buildContactsTab(): View {
+        contactsFilter = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            .getInt("contacts_filter", 0)
+        contactsSort = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            .getInt("contacts_sort", 0)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             setPadding(dp(18), dp(8), dp(18), dp(6))
         }
+
+        // ---------- Header: add button (top-left) + title + sync ----------
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(12))
         }
-        titleRow.addView(IOS27.title(this, "مخاطبین", 26f).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        val addBtn = IOS27.iconButton(this, IOS27.Icon.PLUS, 18, IOS27.text(this), IOS27.glass(this, 20))
+        val addBtn = IOS27.iconButton(this, IOS27.Icon.PLUS, 18, IOS27.accent(this), IOS27.tinted(this, IOS27.ACCENT, 21, 0x26))
         addBtn.contentDescription = "افزودن مخاطب"
         addBtn.setOnClickListener { showAddContactDialog() }
         titleRow.addView(addBtn)
+        titleRow.addView(IOS27.title(this, "مخاطبین", 26f).apply {
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.START
+            setPadding(dp(10), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val syncChip = TextView(this).apply {
+            text = "همگام‌سازی"
+            textSize = 11f
+            setTextColor(IOS27.accent(this@MainActivity))
+            typeface = IOS27.fontTitle()
+            background = IOS27.withRipple(IOS27.tinted(this@MainActivity, IOS27.ACCENT, 20, 0x1F), 0x26FFFFFF)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            isClickable = true
+            textDirection = View.TEXT_DIRECTION_RTL
+            setOnClickListener { showContactSyncSheet() }
+            IOS27.press(this)
+        }
+        titleRow.addView(syncChip)
         root.addView(titleRow)
 
+        // ---------- Search: full width glass, stays above the list ----------
         val searchBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
-            background = IOS27.glass(this@MainActivity, 20)
+            background = IOS27.withRipple(IOS27.glass(this@MainActivity, 20), 0x14FFFFFF)
             setPadding(dp(12), dp(2), dp(12), dp(2))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -910,11 +947,16 @@ class MainActivity : AppCompatActivity() {
             setTextColor(IOS27.text(this@MainActivity))
             textSize = 13.5f
             setBackgroundColor(Color.TRANSPARENT)
-            setPadding(0, dp(10), 0, dp(10))
+            setPadding(dp(4), dp(10), 0, dp(10))
             isSingleLine = true
-            textDirection = View.TEXT_DIRECTION_RTL
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) = refreshContactsUI(s?.toString() ?: "")
+                override fun afterTextChanged(s: Editable?) {
+                    contactsLastSig = ""
+                    refreshContactsUI(s?.toString() ?: "")
+                }
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             })
@@ -923,55 +965,224 @@ class MainActivity : AppCompatActivity() {
         searchBox.addView(contactSearchInput)
         root.addView(searchBox)
 
-        val btnRow = LinearLayout(this).apply {
+        // ---------- Compact glass filter + sort ----------
+        val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(10))
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
         }
-        fun sourceChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        contactFilterChips.clear()
+        fun filterChip(label: String, idx: Int): TextView = TextView(this).apply {
             text = label
-            textSize = 11.5f
-            setTextColor(IOS27.text(this@MainActivity))
+            textSize = 11f
             typeface = IOS27.fontTitle()
+            textDirection = View.TEXT_DIRECTION_RTL
             gravity = Gravity.CENTER
-            background = IOS27.withRipple(IOS27.glass(this@MainActivity, 18), 0x26FFFFFF)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            isClickable = true
+            setPadding(dp(4), dp(8), dp(4), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(3), 0, dp(3), 0)
             }
-            setOnClickListener { onClick() }
+            setOnClickListener {
+                contactsFilter = idx
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                    .edit().putInt("contacts_filter", idx).apply()
+                contactsLastSig = ""
+                paintContactFilterChips()
+                refreshContactsUI(contactSearchInput.text.toString())
+            }
+            contactFilterChips.add(this)
+        }
+        filterRow.addView(filterChip("همه", 0))
+        filterRow.addView(filterChip("گوشی اول", 1))
+        filterRow.addView(filterChip("این گوشی", 2))
+        contactSortChip = TextView(this).apply {
+            textSize = 11f
+            setTextColor(IOS27.muted(this@MainActivity))
+            typeface = IOS27.fontBody()
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.CENTER
+            background = IOS27.withRipple(IOS27.glass(this@MainActivity, 16), 0x1FFFFFFF)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isClickable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(4) }
+            setOnClickListener { showContactSortMenu(this) }
             IOS27.press(this)
         }
-        btnRow.addView(sourceChip("افزودن") { showAddContactDialog() })
-        btnRow.addView(sourceChip("این گوشی") {
-            val c = contactsManager.importFromDevice()
-            Toast.makeText(this, "$c مخاطب اضافه شد", Toast.LENGTH_SHORT).show()
-            refreshContactsUI(contactSearchInput.text.toString())
-        })
-        btnRow.addView(sourceChip("از گوشی اول") {
-            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
-            Toast.makeText(this, "در حال دریافت مخاطبین گوشی اول...", Toast.LENGTH_SHORT).show()
-        })
-        root.addView(btnRow)
+        filterRow.addView(contactSortChip)
+        root.addView(filterRow)
+        paintContactFilterChips()
 
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            clipToPadding = false
+        // ---------- Count ----------
+        contactCountLabel = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(IOS27.dim(this@MainActivity))
+            letterSpacing = 0.03f
+            textDirection = View.TEXT_DIRECTION_RTL
+            gravity = Gravity.START
+            setPadding(dp(4), 0, dp(4), dp(6))
         }
-        contactsListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(contactsListContainer)
-        root.addView(scroll)
+        root.addView(contactCountLabel)
 
-        refreshContactsUI("")
+        // ---------- List + alphabet index ----------
+        val listHost = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        contactsScroll = ScrollView(this).apply {
+            clipToPadding = false
+            isVerticalScrollBarEnabled = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        contactsListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPadding(0, 0, dp(14), dp(10))
+        }
+        contactsScroll.addView(contactsListContainer)
+        listHost.addView(contactsScroll)
+
+        contactIndexStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                marginEnd = dp(0)
+            }
+        }
+        listHost.addView(contactIndexStrip)
+        root.addView(listHost)
+
+        // Fast first paint: skeleton rows, then the real list.
+        showContactsSkeleton()
+        uiHandler.postDelayed({ refreshContactsUI(if (::contactSearchInput.isInitialized) contactSearchInput.text.toString() else "") }, 180)
         return root
+    }
+
+    private fun paintContactFilterChips() {
+        contactFilterChips.forEachIndexed { idx, chip ->
+            val active = idx == contactsFilter
+            chip.setTextColor(if (active) IOS27.TEXT else IOS27.muted(this))
+            chip.background = IOS27.withRipple(
+                if (active) IOS27.tinted(this, IOS27.ACCENT, 16, 0x3A) else IOS27.glass(this, 16, 0x14FFFFFF, 0x08FFFFFF),
+                0x26FFFFFF
+            )
+        }
+        if (::contactSortChip.isInitialized) {
+            contactSortChip.text = when (contactsSort) {
+                1 -> "⇅ ی→آ"
+                2 -> "⇅ جدید"
+                else -> "⇅ آ→ی"
+            }
+        }
+    }
+
+    private fun showContactSortMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor)
+        menu.menu.add(0, 0, 0, "نام از آ تا ی")
+        menu.menu.add(0, 1, 1, "نام از ی تا آ")
+        menu.menu.add(0, 2, 2, "تازه‌ترین مخاطبین")
+        menu.setOnMenuItemClickListener { item ->
+            contactsSort = item.itemId
+            getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                .edit().putInt("contacts_sort", contactsSort).apply()
+            contactsLastSig = ""
+            paintContactFilterChips()
+            refreshContactsUI(contactSearchInput.text.toString())
+            true
+        }
+        menu.show()
+    }
+
+    /** همان سه عمل قبلی؛ فقط داخل یک شیت شیشه‌ای جمع شده تا فضا کم شود. */
+    private fun showContactSyncSheet() {
+        val items = arrayOf("افزودن مخاطب جدید", "دریافت مخاطبین این گوشی", "دریافت مخاطبین گوشی اول")
+        AlertDialog.Builder(this)
+            .setTitle("همگام‌سازی مخاطبین")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showAddContactDialog()
+                    1 -> {
+                        showContactsSkeleton()
+                        Thread {
+                            val c = try { contactsManager.importFromDevice() } catch (_: Exception) { 0 }
+                            runOnUiThread {
+                                contactsLastSig = ""
+                                Toast.makeText(this, "$c مخاطب اضافه شد", Toast.LENGTH_SHORT).show()
+                                refreshContactsUI(contactSearchInput.text.toString())
+                            }
+                        }.start()
+                    }
+                    2 -> {
+                        showContactsSkeleton()
+                        sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
+                        Toast.makeText(this, "در حال دریافت مخاطبین گوشی اول...", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("بستن", null)
+            .show()
+    }
+
+    private fun showContactsSkeleton() {
+        if (!::contactsListContainer.isInitialized) return
+        contactsListContainer.removeAllViews()
+        if (::contactIndexStrip.isInitialized) contactIndexStrip.visibility = View.GONE
+        if (::contactCountLabel.isInitialized) contactCountLabel.text = "در حال بارگذاری..."
+        val card = IOS27.group(this)
+        val bar = if (ThemeManager.isDark(this)) 0x1FFFFFFF else 0x14000000
+        for (i in 0 until 6) {
+            if (i > 0) card.addView(IOS27.hairline(this))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+            }
+            row.addView(View(this).apply {
+                background = IOS27.solid(this@MainActivity, bar, 22)
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+            })
+            val lines = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            lines.addView(View(this).apply {
+                background = IOS27.solid(this@MainActivity, bar, 6)
+                layoutParams = LinearLayout.LayoutParams(dp(if (i % 2 == 0) 130 else 96), dp(11)).apply { bottomMargin = dp(8) }
+            })
+            lines.addView(View(this).apply {
+                background = IOS27.solid(this@MainActivity, bar, 5)
+                layoutParams = LinearLayout.LayoutParams(dp(78), dp(9))
+            })
+            row.addView(lines)
+            card.addView(row)
+        }
+        contactsListContainer.addView(card)
     }
 
     private fun showAddContactDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             setPadding(dp(20), dp(14), dp(20), dp(6))
         }
-        val nameEt = EditText(this).apply { hint = "نام مخاطب" }
-        val phoneEt = EditText(this).apply { hint = "شماره تلفن"; textDirection = View.TEXT_DIRECTION_LTR }
+        val nameEt = EditText(this).apply {
+            hint = "نام مخاطب"
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+        }
+        val phoneEt = EditText(this).apply {
+            hint = "شماره تلفن"
+            textDirection = View.TEXT_DIRECTION_LTR
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
         layout.addView(nameEt)
         layout.addView(phoneEt)
         AlertDialog.Builder(this)
@@ -981,7 +1192,8 @@ class MainActivity : AppCompatActivity() {
                 val n = nameEt.text.toString().trim()
                 val p = phoneEt.text.toString().trim()
                 if (n.isNotEmpty() && p.isNotEmpty()) {
-                    contactsManager.addContact(n, p)
+                    contactsManager.addContact(n, p, false, "this")
+                    contactsLastSig = ""
                     refreshContactsUI(contactSearchInput.text.toString())
                 }
             }
@@ -989,20 +1201,94 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** نمایش LTR و ایزولهٔ شماره داخل متن راست‌به‌چپ. */
+    private fun ltrText(s: String): String = "\u2066\u200E${s.trim()}\u2069"
+
+    private fun contactDigits(phone: String): String = phone.filter { it.isDigit() }
+
+    private fun contactMatchesQuery(name: String, phone: String, query: String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        if (name.contains(q, true)) return true
+        if (phone.contains(q, true)) return true
+        val qDigits = contactDigits(q)
+        val pDigits = contactDigits(phone)
+        if (qDigits.isEmpty() || pDigits.isEmpty()) return false
+        if (pDigits.contains(qDigits)) return true
+        // Compare with or without the country code: +98 912... == 0912... == 912...
+        val a = qDigits.removePrefix("00").removePrefix("98").removePrefix("0")
+        val b = pDigits.removePrefix("00").removePrefix("98").removePrefix("0")
+        return a.isNotEmpty() && (b == a || b.endsWith(a) || a.endsWith(b))
+    }
+
+    private val contactCollator: java.text.Collator by lazy {
+        java.text.Collator.getInstance(Locale("fa", "IR")).apply { strength = java.text.Collator.PRIMARY }
+    }
+
+    private val persianAlphabet = "آابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی"
+
+    private fun persianInitial(name: String): String {
+        val ch = name.trim().firstOrNull() ?: return "#"
+        val norm = when (ch) {
+            'ي' -> 'ی'
+            'ك' -> 'ک'
+            'أ', 'إ', 'ا' -> 'ا'
+            'ة' -> 'ه'
+            else -> ch
+        }
+        return if (persianAlphabet.contains(norm)) norm.toString() else "#"
+    }
+
+    private fun sortContactList(list: List<ContactItem>): List<ContactItem> {
+        return when (contactsSort) {
+            2 -> list // تازه‌ترین‌ها اول: addContact هر مخاطب تازه را در ابتدا می‌گذارد
+            else -> {
+                val byName = Comparator<ContactItem> { a, b ->
+                    val ia = persianInitial(a.name)
+                    val ib = persianInitial(b.name)
+                    val ga = if (ia == "#") 1 else 0
+                    val gb = if (ib == "#") 1 else 0
+                    if (ga != gb) ga - gb else contactCollator.compare(a.name, b.name)
+                }
+                if (contactsSort == 1) list.sortedWith(byName.reversed()) else list.sortedWith(byName)
+            }
+        }
+    }
+
     private fun refreshContactsUI(query: String) {
         runOnUiThread {
             if (!::contactsListContainer.isInitialized) return@runOnUiThread
-            contactsListContainer.removeAllViews()
-            val list = contactsManager.getContacts().filter {
-                query.isBlank() || it.name.contains(query, true) || it.phone.contains(query, true)
+            val all = contactsManager.getContacts()
+            val filtered = all.filter { c ->
+                val bySource = when (contactsFilter) {
+                    1 -> c.source != "this"
+                    2 -> c.source == "this"
+                    else -> true
+                }
+                bySource && contactMatchesQuery(c.name, c.phone, query)
             }
-            contactsListContainer.addView(IOS27.label(
-                this,
-                if (query.isBlank()) "همه مخاطبین • ${list.size}" else "نتیجه جستجو • ${list.size}"
-            ))
+            val list = sortContactList(filtered)
+            val sig = "$query|$contactsFilter|$contactsSort|" + list.joinToString(";") {
+                it.name + "," + it.phone + "," + it.isFavorite + "," + it.source
+            }
+            if (sig == contactsLastSig) return@runOnUiThread
+            contactsLastSig = sig
+
+            contactsListContainer.removeAllViews()
+            contactsLetterTargets.clear()
+            if (::contactIndexStrip.isInitialized) contactIndexStrip.removeAllViews()
+            if (::contactCountLabel.isInitialized) {
+                contactCountLabel.text = if (query.isBlank()) {
+                    "همه مخاطبین • ${list.size}"
+                } else {
+                    "نتیجه جستجو • ${list.size}"
+                }
+            }
             if (list.isEmpty()) {
+                if (::contactIndexStrip.isInitialized) contactIndexStrip.visibility = View.GONE
                 val empty = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
                     gravity = Gravity.CENTER
                     background = IOS27.glass(this@MainActivity, 24)
                     setPadding(dp(20), dp(30), dp(20), dp(30))
@@ -1013,6 +1299,7 @@ class MainActivity : AppCompatActivity() {
                 empty.addView(TextView(this).apply {
                     text = if (query.isBlank()) "هنوز مخاطبی ثبت نشده است" else "مخاطبی پیدا نشد"
                     textSize = 13f
+                    textDirection = View.TEXT_DIRECTION_RTL
                     setTextColor(IOS27.muted(this@MainActivity))
                     gravity = Gravity.CENTER
                     setPadding(0, dp(12), 0, 0)
@@ -1020,62 +1307,141 @@ class MainActivity : AppCompatActivity() {
                 contactsListContainer.addView(empty)
                 return@runOnUiThread
             }
-            val card = IOS27.group(this)
+
+            val grouped = contactsSort != 2
+            var card = IOS27.group(this)
+            var currentLetter = ""
             list.forEachIndexed { index, c ->
-                if (index > 0) card.addView(IOS27.hairline(this))
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(14), dp(10), dp(10), dp(10))
-                    isClickable = true
-                    setOnClickListener { showContactDetailDialog(c.name, c.phone) }
+                if (grouped) {
+                    val letter = persianInitial(c.name)
+                    if (letter != currentLetter) {
+                        if (currentLetter.isNotEmpty()) contactsListContainer.addView(card)
+                        currentLetter = letter
+                        val header = TextView(this).apply {
+                            text = letter
+                            textSize = 11.5f
+                            setTextColor(IOS27.accent(this@MainActivity))
+                            typeface = IOS27.fontTitle()
+                            textDirection = View.TEXT_DIRECTION_RTL
+                            gravity = Gravity.START
+                            setPadding(dp(6), dp(8), dp(6), dp(5))
+                        }
+                        contactsListContainer.addView(header)
+                        contactsLetterTargets[letter] = header
+                        card = IOS27.group(this)
+                    } else {
+                        card.addView(IOS27.hairline(this))
+                    }
+                } else if (index > 0) {
+                    card.addView(IOS27.hairline(this))
                 }
-                row.addView(IOS27.avatar(this, c.name, c.phone, 44).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
-                })
-                val info = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                info.addView(TextView(this).apply {
-                    text = c.name
-                    textSize = 14.5f
-                    setTextColor(IOS27.text(this@MainActivity))
-                    typeface = IOS27.fontTitle()
-                    maxLines = 1
-                })
-                info.addView(TextView(this).apply {
-                    text = "\u2066\u200E${c.phone.trim()}\u2069"
-                    textDirection = View.TEXT_DIRECTION_LTR
-                    textSize = 12f
-                    setTextColor(IOS27.dim(this@MainActivity))
-                    maxLines = 1
-                })
-                row.addView(info)
-                val smsBtn = IOS27.iconButton(this, IOS27.Icon.SMS, 17, IOS27.accent(this), IOS27.tinted(this, IOS27.ACCENT, 19, 0x22))
-                smsBtn.contentDescription = "ارسال پیامک به ${c.name}"
-                smsBtn.setOnClickListener {
-                    switchTab(3)
-                    if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
-                }
-                row.addView(smsBtn)
-                val callBtn = IOS27.iconButton(this, IOS27.Icon.PHONE, 17, IOS27.success(this), IOS27.tinted(this, IOS27.SUCCESS, 19, 0x22))
-                callBtn.contentDescription = "تماس با ${c.name}"
-                callBtn.setOnClickListener { makeRemoteCall(c.phone) }
-                row.addView(callBtn)
-                IOS27.press(row)
-                card.addView(row)
+                card.addView(buildContactRow(c))
             }
             contactsListContainer.addView(card)
+            buildContactIndexStrip(grouped)
         }
     }
 
-    /** کارت جزئیات مخاطب به سبک iOS؛ تماس و پیامک از همین‌جا انجام می‌شود. */
+    private fun buildContactRow(c: ContactItem): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            isClickable = true
+            setOnClickListener { showContactDetailDialog(c.name, c.phone) }
+            background = IOS27.withRipple(
+                GradientDrawable().apply { setColor(Color.TRANSPARENT) },
+                0x14FFFFFF
+            )
+        }
+        row.addView(IOS27.avatar(this, c.name, c.phone, 44).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+        })
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        info.addView(TextView(this).apply {
+            text = c.name
+            textSize = 14.5f
+            setTextColor(IOS27.text(this@MainActivity))
+            typeface = IOS27.fontTitle()
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            gravity = Gravity.START
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        info.addView(TextView(this).apply {
+            text = ltrText(c.phone)
+            textSize = 12f
+            setTextColor(IOS27.dim(this@MainActivity))
+            textDirection = View.TEXT_DIRECTION_LTR
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            gravity = Gravity.START
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        row.addView(info)
+
+        val smsBtn = IOS27.iconButton(this, IOS27.Icon.SMS, 17, IOS27.accent(this), IOS27.tinted(this, IOS27.ACCENT, 19, 0x22))
+        smsBtn.contentDescription = "ارسال پیامک به ${c.name}"
+        smsBtn.setOnClickListener {
+            switchTab(3)
+            if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
+        }
+        row.addView(smsBtn)
+        val callBtn = IOS27.iconButton(this, IOS27.Icon.PHONE, 17, IOS27.success(this), IOS27.tinted(this, IOS27.SUCCESS, 19, 0x22))
+        callBtn.contentDescription = "تماس با ${c.name}"
+        callBtn.setOnClickListener { makeRemoteCall(c.phone) }
+        row.addView(callBtn)
+        IOS27.press(row)
+        return row
+    }
+
+    private fun buildContactIndexStrip(grouped: Boolean) {
+        if (!::contactIndexStrip.isInitialized) return
+        contactIndexStrip.removeAllViews()
+        val show = grouped && contactsLetterTargets.size >= 4 && contactsManager.getContacts().size >= 12
+        if (!show) {
+            contactIndexStrip.visibility = View.GONE
+            return
+        }
+        contactIndexStrip.visibility = View.VISIBLE
+        val order = persianAlphabet.map { it.toString() } + "#"
+        for (letter in order) {
+            if (!contactsLetterTargets.containsKey(letter)) continue
+            val tv = TextView(this).apply {
+                text = letter
+                textSize = 7.5f
+                setTextColor(IOS27.dim(this@MainActivity))
+                typeface = IOS27.fontTitle()
+                gravity = Gravity.CENTER
+                isClickable = true
+                setPadding(0, dp(1), 0, dp(1))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(12)
+                )
+                setOnClickListener { v ->
+                    if (!::contactsScroll.isInitialized) return@setOnClickListener
+                    val target = contactsLetterTargets[letter] ?: return@setOnClickListener
+                    contactsScroll.smoothScrollTo(0, target.top)
+                    (v as? TextView)?.setTextColor(IOS27.accent(this@MainActivity))
+                }
+            }
+            contactIndexStrip.addView(tv)
+        }
+    }
+
+    /** کارت جزئیات مخاطب به سبک iOS؛ تماس، پیامک، ویرایش و سوابق تماس. */
     private fun showContactDetailDialog(name: String, phone: String) {
+        val store = contactsManager.getContacts()
+        val phones = store.filter { it.name == name }.map { it.phone }.ifEmpty { listOf(phone) }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(18), dp(20), dp(8))
+            setPadding(dp(18), dp(16), dp(18), dp(8))
         }
         box.addView(IOS27.avatar(this, name, phone, 96))
         box.addView(TextView(this).apply {
@@ -1083,21 +1449,47 @@ class MainActivity : AppCompatActivity() {
             textSize = 20f
             setTextColor(IOS27.text(this@MainActivity))
             typeface = IOS27.fontTitle()
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(2))
+            setPadding(0, dp(12), 0, dp(6))
         })
-        box.addView(TextView(this).apply {
-            text = "\u2066\u200E$phone\u2069"
-            textSize = 13f
-            setTextColor(IOS27.muted(this@MainActivity))
-            gravity = Gravity.CENTER
-            textDirection = View.TEXT_DIRECTION_LTR
-            setPadding(0, 0, 0, dp(14))
-        })
+        val phoneCard = IOS27.group(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val uniquePhones = phones.distinct()
+        for (i in uniquePhones.indices) {
+            val p = uniquePhones[i]
+            if (i > 0) phoneCard.addView(IOS27.hairline(this))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+            }
+            row.addView(TextView(this).apply {
+                text = ltrText(p)
+                textSize = 14f
+                setTextColor(IOS27.text(this@MainActivity))
+                textDirection = View.TEXT_DIRECTION_LTR
+                textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+                gravity = Gravity.START
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(IOS27.iconButton(this, IOS27.Icon.PHONE, 16, IOS27.success(this), IOS27.tinted(this, IOS27.SUCCESS, 18, 0x22)).apply {
+                contentDescription = "تماس با $p"
+                setOnClickListener { makeRemoteCall(p) }
+            })
+            phoneCard.addView(row)
+        }
+        box.addView(phoneCard)
+
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(4))
         }
         actions.addView(IOS27.pill(this, "تماس", IOS27.successFill(this, 20), Color.WHITE, IOS27.Icon.PHONE) {
             makeRemoteCall(phone)
@@ -1111,7 +1503,134 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         box.addView(actions)
+
+        val secondary = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        }
+        secondary.addView(IOS27.pill(this, "ویرایش", IOS27.glass(this, 20), IOS27.text(this), null) {
+            showEditContactDialog(name, phone)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        })
+        secondary.addView(IOS27.pill(this, "سوابق تماس", IOS27.glass(this, 20), IOS27.text(this), IOS27.Icon.CALLS) {
+            showContactCallHistory(name, phone)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        box.addView(secondary)
+
         AlertDialog.Builder(this)
+            .setView(box)
+            .setNegativeButton("بستن", null)
+            .show()
+    }
+
+    private fun showEditContactDialog(name: String, phone: String) {
+        val et = EditText(this).apply {
+            setText(name)
+            hint = "نام مخاطب"
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        layout.addView(TextView(this).apply {
+            text = ltrText(phone)
+            textSize = 12f
+            setTextColor(IOS27.muted(this@MainActivity))
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.START
+            setPadding(dp(2), 0, 0, dp(6))
+        })
+        layout.addView(et)
+        AlertDialog.Builder(this)
+            .setTitle("ویرایش مخاطب")
+            .setView(layout)
+            .setPositiveButton("ذخیره") { _, _ ->
+                val newName = et.text.toString().trim()
+                if (newName.isNotEmpty()) {
+                    contactsManager.updateContactName(phone, newName)
+                    contactsLastSig = ""
+                    refreshContactsUI(if (::contactSearchInput.isInitialized) contactSearchInput.text.toString() else "")
+                    Toast.makeText(this, "نام مخاطب به‌روز شد", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("لغو", null)
+            .show()
+    }
+
+    private fun showContactCallHistory(name: String, phone: String) {
+        val digits = contactDigits(phone).takeLast(9)
+        val related = callLogs.filter { contactDigits(it.number).takeLast(9) == digits }.take(30)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPadding(dp(14), dp(10), dp(14), dp(6))
+        }
+        if (related.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "سابقهٔ تماسی برای این مخاطب نیست."
+                textSize = 13f
+                textDirection = View.TEXT_DIRECTION_RTL
+                setTextColor(IOS27.muted(this@MainActivity))
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(24), dp(6), dp(24))
+            })
+        } else {
+            val card = IOS27.group(this)
+            related.forEachIndexed { i, item ->
+                if (i > 0) card.addView(IOS27.hairline(this))
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                    isClickable = true
+                    setOnClickListener { makeRemoteCall(item.number) }
+                }
+                val info = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                info.addView(TextView(this).apply {
+                    text = when (item.type) {
+                        android.provider.CallLog.Calls.INCOMING_TYPE,
+                        android.provider.CallLog.Calls.MISSED_TYPE -> "تماس ورودی"
+                        android.provider.CallLog.Calls.OUTGOING_TYPE -> "تماس خروجی"
+                        else -> "تماس"
+                    }
+                    textSize = 13f
+                    textDirection = View.TEXT_DIRECTION_RTL
+                    gravity = Gravity.START
+                    setTextColor(IOS27.text(this@MainActivity))
+                    typeface = IOS27.fontTitle()
+                })
+                info.addView(TextView(this).apply {
+                    text = ltrText(item.number)
+                    textSize = 11f
+                    setTextColor(IOS27.dim(this@MainActivity))
+                    textDirection = View.TEXT_DIRECTION_LTR
+                    gravity = Gravity.START
+                })
+                row.addView(info)
+                row.addView(TextView(this).apply {
+                    text = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(item.date))
+                    textSize = 10.5f
+                    setTextColor(IOS27.dim(this@MainActivity))
+                    textDirection = View.TEXT_DIRECTION_LTR
+                })
+                card.addView(row)
+            }
+            box.addView(card)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("سوابق تماس • $name")
             .setView(box)
             .setNegativeButton("بستن", null)
             .show()
