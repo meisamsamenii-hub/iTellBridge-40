@@ -399,7 +399,7 @@ object SettingsProManager {
             SettingRow(
                 icon = "ℹ️",
                 title = "درباره Samen Pro و وضعیت لایسنس",
-                subtitle = "نسخه ۹.۰ • Midnight Glass • ارتباط محلی امن",
+                subtitle = "نسخه ۱۰.۰ • iOS 27 Inspired • ارتباط محلی امن",
                 onClick = onShowAbout
             )
         )

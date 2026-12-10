@@ -34,21 +34,21 @@ object ThemeManager {
         }
     }
 
-    // ---------- Light palette ----------
+    // ---------- Light palette (10.0) ----------
     object Light {
-        const val BG = 0xFFF2F2F7.toInt()
-        const val SURFACE = 0xFFFFFFFF.toInt()
-        const val CARD = 0xFFFFFFFF.toInt()
-        const val CARD_HIGH = 0xFFF8F8FC.toInt()
-        const val STROKE = 0x1A000000
-        const val ACCENT = 0xFF0284C7.toInt()
-        const val ACCENT_DEEP = 0xFF0369A1.toInt()
-        const val ACCENT_SOFT = 0xFF38BDF8.toInt()
-        const val SUCCESS = 0xFF059669.toInt()
-        const val WARNING = 0xFFD97706.toInt()
-        const val DANGER = 0xFFDC2626.toInt()
-        const val TEXT = 0xFF111827.toInt()
-        const val TEXT_MUTED = 0xFF6B7280.toInt()
-        const val TEXT_DIM = 0xFF9CA3AF.toInt()
+        const val BG = IOS27.L_BG
+        const val SURFACE = IOS27.L_SURFACE
+        const val CARD = IOS27.L_CARD
+        const val CARD_HIGH = IOS27.L_CARD_HIGH
+        const val STROKE = IOS27.L_STROKE
+        const val ACCENT = IOS27.ACCENT
+        const val ACCENT_DEEP = IOS27.ACCENT_DEEP
+        const val ACCENT_SOFT = IOS27.ACCENT_SOFT
+        const val SUCCESS = IOS27.SUCCESS
+        const val WARNING = IOS27.WARNING
+        const val DANGER = IOS27.DANGER
+        const val TEXT = IOS27.L_TEXT
+        const val TEXT_MUTED = IOS27.L_TEXT_MUTED
+        const val TEXT_DIM = IOS27.L_TEXT_DIM
     }
 }

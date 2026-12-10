@@ -25,25 +25,25 @@ import android.view.WindowManager
  */
 object SamenGlass {
 
-    // ---------- Palette ----------
-    const val BG = 0xFF05070F.toInt()
-    const val BG_NAVY = 0xFF070C18.toInt()
-    const val SURFACE = 0xFF0C1424.toInt()
-    const val CARD = 0xFF101B31.toInt()
-    const val CARD_HIGH = 0xFF16243F.toInt()
-    const val STROKE = 0x26FFFFFF
-    const val STROKE_SOFT = 0x1AFFFFFF
+    // ---------- Palette (10.0 "iOS 27" system colors) ----------
+    const val BG = IOS27.BG
+    const val BG_NAVY = IOS27.BG_NAVY
+    const val SURFACE = IOS27.SURFACE
+    const val CARD = IOS27.CARD
+    const val CARD_HIGH = IOS27.CARD_HIGH
+    const val STROKE = IOS27.STROKE
+    const val STROKE_SOFT = IOS27.STROKE_SOFT
 
-    const val ACCENT = 0xFF4C9AFF.toInt()
-    const val ACCENT_DEEP = 0xFF2563EB.toInt()
-    const val ACCENT_SOFT = 0xFF7CC4FF.toInt()
-    const val SUCCESS = 0xFF22C55E.toInt()
-    const val WARNING = 0xFFF5A524.toInt()
-    const val DANGER = 0xFFF04452.toInt()
+    const val ACCENT = IOS27.ACCENT
+    const val ACCENT_DEEP = IOS27.ACCENT_DEEP
+    const val ACCENT_SOFT = IOS27.ACCENT_SOFT
+    const val SUCCESS = IOS27.SUCCESS
+    const val WARNING = IOS27.WARNING
+    const val DANGER = IOS27.DANGER
 
-    const val TEXT = 0xFFF4F8FF.toInt()
-    const val TEXT_MUTED = 0xFF8FA3C4.toInt()
-    const val TEXT_DIM = 0xFF5F7292.toInt()
+    const val TEXT = IOS27.TEXT
+    const val TEXT_MUTED = IOS27.TEXT_MUTED
+    const val TEXT_DIM = IOS27.TEXT_DIM
 
     const val GLASS_TOP = 0x1CFFFFFF
     const val GLASS_BOTTOM = 0x0AFFFFFF
@@ -69,22 +69,22 @@ object SamenGlass {
                 lastW = w.toInt()
                 lastH = h.toInt()
                 basePaint.shader = LinearGradient(
-                    0f, 0f, 0f, h,
-                    intArrayOf(0xFF070C18.toInt(), 0xFF050810.toInt(), 0xFF0A1226.toInt()),
-                    floatArrayOf(0f, 0.55f, 1f),
+                    0f, 0f, w * 0.35f, h,
+                    intArrayOf(0xFF070A10.toInt(), 0xFF050608.toInt(), 0xFF0A0E16.toInt()),
+                    floatArrayOf(0f, 0.5f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 glowPaint.shader = RadialGradient(
-                    w * 0.88f, h * 0.02f, w * 0.95f,
-                    intArrayOf(0x402563EB, 0x000A1226),
+                    w * 0.92f, h * 0.02f, w * 1.05f,
+                    intArrayOf(0x330A84FF, 0x00050609),
                     null, Shader.TileMode.CLAMP
                 )
             }
             canvas.drawRect(bounds, basePaint)
             canvas.drawRect(bounds, glowPaint)
             glowPaint.shader = RadialGradient(
-                w * 0.04f, h * 0.92f, w * 0.85f,
-                intArrayOf(0x2E0EA5E9, 0x00070C18),
+                w * 0.02f, h * 0.95f, w * 0.8f,
+                intArrayOf(0x1A30D158, 0x00050609),
                 null, Shader.TileMode.CLAMP
             )
             canvas.drawRect(bounds, glowPaint)
@@ -107,7 +107,7 @@ object SamenGlass {
     // ---------- Surfaces ----------
     fun glass(
         context: Context,
-        radiusDp: Int = 24,
+        radiusDp: Int = 26,
         topAlpha: Int = GLASS_TOP,
         bottomAlpha: Int = GLASS_BOTTOM,
         strokeAlpha: Int = 0x22FFFFFF
@@ -120,10 +120,10 @@ object SamenGlass {
     }
 
     /** Slightly denser glass used for floating navigation / dialogs. */
-    fun glassPanel(context: Context, radiusDp: Int = 28): GradientDrawable = GradientDrawable().apply {
+    fun glassPanel(context: Context, radiusDp: Int = 30): GradientDrawable = GradientDrawable().apply {
         gradientType = GradientDrawable.LINEAR_GRADIENT
         orientation = GradientDrawable.Orientation.TOP_BOTTOM
-        colors = intArrayOf(0xE60C1526.toInt(), 0xF2070C18.toInt())
+        colors = intArrayOf(0xF2141822.toInt(), 0xF20A0D14.toInt())
         cornerRadius = dp(context, radiusDp).toFloat()
         setStroke(maxOf(1, dp(context, 1)), 0x26FFFFFF)
     }
@@ -131,7 +131,7 @@ object SamenGlass {
     fun accentFill(context: Context, radiusDp: Int = 16): GradientDrawable = GradientDrawable().apply {
         gradientType = GradientDrawable.LINEAR_GRADIENT
         orientation = GradientDrawable.Orientation.LEFT_RIGHT
-        colors = intArrayOf(ACCENT_DEEP, 0xFF3B82F6.toInt(), ACCENT_SOFT)
+        colors = intArrayOf(ACCENT_DEEP, 0xFF3FA0FF.toInt(), ACCENT_SOFT)
         cornerRadius = dp(context, radiusDp).toFloat()
     }
 

@@ -104,7 +104,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var statusBadge: TextView
     private lateinit var contentContainer: FrameLayout
-    private val navButtons = mutableListOf<TextView>()
+    private val navButtons = mutableListOf<LinearLayout>()
+    private val navIcons = mutableListOf<IOS27.IconView>()
+    private val navLabels = mutableListOf<TextView>()
 
     // صفحه تمام‌صفحه تماس (In-Call Screen)
     private lateinit var inCallOverlay: LinearLayout
@@ -114,6 +116,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inCallStatus: TextView
     private lateinit var btnInCallAnswer: TextView
     private lateinit var btnInCallRejectSms: TextView
+    private lateinit var btnInCallEnd: TextView
+    private lateinit var inCallAnswerRow: LinearLayout
+    private lateinit var inCallActivePanel: LinearLayout
+    private lateinit var inCallAvatarRing: View
+    private var inCallVisualRinging = false
     private lateinit var btnInCallMute: TextView
     private lateinit var btnInCallEarpiece: TextView
     private lateinit var btnInCallSpeaker: TextView
@@ -129,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     // تب‌ها
     private lateinit var tabDashboard: View
     private lateinit var tabCalls: View
+    private lateinit var tabDialer: View
     private lateinit var tabSms: View
     private lateinit var tabContacts: View
     private lateinit var tabLogs: View
@@ -220,12 +228,14 @@ class MainActivity : AppCompatActivity() {
 
         tabDashboard = buildDashboardTabV6()
         tabCalls = buildCallsTabV6()
+        tabDialer = buildDialerTab()
         tabSms = buildSmsTabV6()
         tabContacts = buildContactsTab()
         tabLogs = buildMoreTabV9()
 
         contentContainer.addView(tabDashboard)
         contentContainer.addView(tabCalls)
+        contentContainer.addView(tabDialer)
         contentContainer.addView(tabSms)
         contentContainer.addView(tabContacts)
         contentContainer.addView(tabLogs)
@@ -239,10 +249,11 @@ class MainActivity : AppCompatActivity() {
 
         rootFrame.addView(mainLayout)
 
-        // صفحه تماس داخل ناحیه محتوا قرار می‌گیرد تا هدر و ناوبری همیشه در دسترس بمانند.
+        // صفحه تماس روی کل پنجره می‌نشیند (تماس تمام‌صفحه)؛ با کوچک‌کردن، نوار تماس
+        // فعال نمایش داده می‌شود و هدر و ناوبری دوباره در دسترس قرار می‌گیرند.
         inCallOverlay = buildInCallOverlayV9()
         inCallOverlay.visibility = View.GONE
-        contentContainer.addView(inCallOverlay)
+        rootFrame.addView(inCallOverlay)
 
         // فعال‌سازی لایسنس حذف شد؛ برنامه بدون محدودیت اجرا می‌شود.
 
@@ -278,7 +289,7 @@ class MainActivity : AppCompatActivity() {
             minimizeCallScreen()
             return
         }
-        if (activeTab == 2 && ::smsUiManager.isInitialized && smsUiManager.handleBackPress()) {
+        if (activeTab == 3 && ::smsUiManager.isInitialized && smsUiManager.handleBackPress()) {
             return
         }
         if (activeTab == 1 && ::callLogPro.isInitialized && callLogPro.handleBackPress()) {
@@ -330,9 +341,10 @@ class MainActivity : AppCompatActivity() {
         incomingRingSilenced = true
         ClientBridgeService.silenceRingtone()
         if (::inCallStatus.isInitialized) {
-            inCallStatus.text = "🔕 زنگ قطع شد — تماس در انتظار پاسخ"
-            inCallStatus.setTextColor(colAmber)
+            inCallStatus.text = "زنگ قطع شد — تماس در انتظار پاسخ"
+            inCallStatus.setTextColor(IOS27.WARNING)
         }
+        refreshInCallVisualState()
         Toast.makeText(this, "زنگ تماس قطع شد (تماس رد نشد)", Toast.LENGTH_SHORT).show()
         refreshCallBar()
     }
@@ -356,11 +368,18 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val openTab = intent?.getIntExtra("OPEN_TAB_INDEX", -1) ?: -1
-        if (openTab in 0..4) {
+        if (openTab in 0..5) {
             intent?.removeExtra("OPEN_TAB_INDEX")
-            switchTab(openTab)
+            // نقشه تب‌های نسخه‌های قبلی (بدون شماره‌گیر) به نوار جدید شش‌تبی
+            val mappedTab = when (openTab) {
+                2 -> 3
+                3 -> 4
+                4 -> 5
+                else -> openTab
+            }
+            switchTab(mappedTab)
             val senderPhone = intent?.getStringExtra("OPEN_SMS_SENDER") ?: ""
-            if (openTab == 2 && senderPhone.isNotBlank() && ::smsUiManager.isInitialized) {
+            if (mappedTab == 3 && senderPhone.isNotBlank() && ::smsUiManager.isInitialized) {
                 intent?.removeExtra("OPEN_SMS_SENDER")
                 smsUiManager.openChatWith(senderPhone)
             }
@@ -455,7 +474,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.TRANSPARENT)
-            setPadding(dp(20), dp(14), dp(20), dp(10))
+            setPadding(dp(18), dp(10), dp(18), dp(4))
         }
 
         val titleCol = LinearLayout(this).apply {
@@ -464,25 +483,25 @@ class MainActivity : AppCompatActivity() {
         }
         titleCol.addView(TextView(this).apply {
             text = "Samen Pro"
-            textSize = 20f
+            textSize = 17f
             setTextColor(colText)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            letterSpacing = 0.01f
+            typeface = IOS27.fontTitle()
+            letterSpacing = -0.01f
         })
         titleCol.addView(TextView(this).apply {
             text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "میزبان سیم‌کارت" else "پل ارتباطی دو گوشی"
-            textSize = 10.5f
+            textSize = 9.5f
             setTextColor(SamenGlass.TEXT_DIM)
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(1), 0, 0)
         })
 
         statusBadge = TextView(this).apply {
             text = "آفلاین"
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(SamenGlass.TEXT)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            setPadding(dp(13), dp(6), dp(13), dp(6))
-            background = SamenGlass.tinted(this@MainActivity, colRed, 20, 0x24)
+            typeface = IOS27.fontTitle()
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = IOS27.tinted(this@MainActivity, colRed, 20, 0x24)
         }
 
         header.addView(titleCol)
@@ -686,7 +705,7 @@ class MainActivity : AppCompatActivity() {
             context = this,
             onDial = { num -> makeRemoteCall(num) },
             onSmsToNumber = { num ->
-                switchTab(2)
+                switchTab(3)
                 if (::smsUiManager.isInitialized) smsUiManager.openChatWith(num)
             },
             onEndCall = {
@@ -837,43 +856,87 @@ class MainActivity : AppCompatActivity() {
     private fun buildContactsTab(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(18), dp(8), dp(18), dp(6))
         }
-        val topCard = cardContainer()
-        contactSearchInput = styledInput("جستجوی نام یا شماره مخاطب...").apply {
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        titleRow.addView(IOS27.title(this, "مخاطبین", 26f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val addBtn = IOS27.iconButton(this, IOS27.Icon.PLUS, 18, IOS27.text(this), IOS27.glass(this, 20))
+        addBtn.contentDescription = "افزودن مخاطب"
+        addBtn.setOnClickListener { showAddContactDialog() }
+        titleRow.addView(addBtn)
+        root.addView(titleRow)
+
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = IOS27.glass(this@MainActivity, 20)
+            setPadding(dp(12), dp(2), dp(12), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        searchBox.addView(IOS27.icon(this@MainActivity, IOS27.Icon.SEARCH, 17, IOS27.dim(this@MainActivity)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(8) }
+        })
+        contactSearchInput = EditText(this).apply {
+            hint = "جستجوی نام یا شماره"
+            setHintTextColor(IOS27.dim(this@MainActivity))
+            setTextColor(IOS27.text(this@MainActivity))
+            textSize = 13.5f
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(0, dp(10), 0, dp(10))
+            isSingleLine = true
+            textDirection = View.TEXT_DIRECTION_RTL
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) = refreshContactsUI(s?.toString() ?: "")
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             })
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        topCard.addView(contactSearchInput)
+        searchBox.addView(contactSearchInput)
+        root.addView(searchBox)
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, 0, 0, dp(10))
         }
-        btnRow.addView(styledButton("+ افزودن", colGreen) { showAddContactDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
-        })
-        btnRow.addView(styledButton("از این گوشی", colAccent) {
+        fun sourceChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor(IOS27.text(this@MainActivity))
+            typeface = IOS27.fontTitle()
+            gravity = Gravity.CENTER
+            background = IOS27.withRipple(IOS27.glass(this@MainActivity, 18), 0x26FFFFFF)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(3), 0, dp(3), 0)
+            }
+            setOnClickListener { onClick() }
+            IOS27.press(this)
+        }
+        btnRow.addView(sourceChip("افزودن") { showAddContactDialog() })
+        btnRow.addView(sourceChip("این گوشی") {
             val c = contactsManager.importFromDevice()
             Toast.makeText(this, "$c مخاطب اضافه شد", Toast.LENGTH_SHORT).show()
             refreshContactsUI(contactSearchInput.text.toString())
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
         })
-        btnRow.addView(styledButton("از گوشی اول", colPurple) {
+        btnRow.addView(sourceChip("از گوشی اول") {
             sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
             Toast.makeText(this, "در حال دریافت مخاطبین گوشی اول...", Toast.LENGTH_SHORT).show()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
         })
-        topCard.addView(btnRow)
-        root.addView(topCard)
+        root.addView(btnRow)
 
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            clipToPadding = false
         }
         contactsListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(contactsListContainer)
@@ -914,22 +977,43 @@ class MainActivity : AppCompatActivity() {
             val list = contactsManager.getContacts().filter {
                 query.isBlank() || it.name.contains(query, true) || it.phone.contains(query, true)
             }
+            contactsListContainer.addView(IOS27.label(
+                this,
+                if (query.isBlank()) "همه مخاطبین • ${list.size}" else "نتیجه جستجو • ${list.size}"
+            ))
             if (list.isEmpty()) {
-                contactsListContainer.addView(TextView(this).apply {
-                    text = "مخاطبی ثبت نشده است."
-                    setTextColor(colSubText)
+                val empty = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    setPadding(dp(16), dp(24), dp(16), dp(24))
+                    background = IOS27.glass(this@MainActivity, 24)
+                    setPadding(dp(20), dp(30), dp(20), dp(30))
+                }
+                empty.addView(IOS27.icon(this@MainActivity, IOS27.Icon.CONTACTS, 34, IOS27.dim(this@MainActivity)).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { gravity = Gravity.CENTER_HORIZONTAL }
                 })
+                empty.addView(TextView(this).apply {
+                    text = if (query.isBlank()) "هنوز مخاطبی ثبت نشده است" else "مخاطبی پیدا نشد"
+                    textSize = 13f
+                    setTextColor(IOS27.muted(this@MainActivity))
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(12), 0, 0)
+                })
+                contactsListContainer.addView(empty)
                 return@runOnUiThread
             }
-            for (c in list) {
-                val card = cardContainer()
+            val card = IOS27.group(this)
+            list.forEachIndexed { index, c ->
+                if (index > 0) card.addView(IOS27.hairline(this))
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    layoutDirection = View.LAYOUT_DIRECTION_LTR
                     gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(10), dp(10), dp(10))
+                    isClickable = true
+                    setOnClickListener { showContactDetailDialog(c.name, c.phone) }
                 }
+                row.addView(IOS27.avatar(this, c.name, c.phone, 44).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+                })
                 val info = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -937,27 +1021,81 @@ class MainActivity : AppCompatActivity() {
                 info.addView(TextView(this).apply {
                     text = c.name
                     textSize = 14.5f
-                    setTextColor(colText)
-                    setTypeface(null, Typeface.BOLD)
-                    gravity = Gravity.LEFT
+                    setTextColor(IOS27.text(this@MainActivity))
+                    typeface = IOS27.fontTitle()
+                    maxLines = 1
                 })
                 info.addView(TextView(this).apply {
                     text = "\u2066\u200E${c.phone.trim()}\u2069"
                     textDirection = View.TEXT_DIRECTION_LTR
-                    gravity = Gravity.LEFT
-                    textSize = 12.5f
-                    setTextColor(colSubText)
+                    textSize = 12f
+                    setTextColor(IOS27.dim(this@MainActivity))
+                    maxLines = 1
                 })
                 row.addView(info)
-                row.addView(smallChip("پیامک", colAccent) {
-                    switchTab(2)
+                val smsBtn = IOS27.iconButton(this, IOS27.Icon.SMS, 17, IOS27.accent(this), IOS27.tinted(this, IOS27.ACCENT, 19, 0x22))
+                smsBtn.contentDescription = "ارسال پیامک به ${c.name}"
+                smsBtn.setOnClickListener {
+                    switchTab(3)
                     if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
-                })
-                row.addView(smallChip("تماس", colGreen) { makeRemoteCall(c.phone) })
+                }
+                row.addView(smsBtn)
+                val callBtn = IOS27.iconButton(this, IOS27.Icon.PHONE, 17, IOS27.success(this), IOS27.tinted(this, IOS27.SUCCESS, 19, 0x22))
+                callBtn.contentDescription = "تماس با ${c.name}"
+                callBtn.setOnClickListener { makeRemoteCall(c.phone) }
+                row.addView(callBtn)
+                IOS27.press(row)
                 card.addView(row)
-                contactsListContainer.addView(card)
             }
+            contactsListContainer.addView(card)
         }
+    }
+
+    /** کارت جزئیات مخاطب به سبک iOS؛ تماس و پیامک از همین‌جا انجام می‌شود. */
+    private fun showContactDetailDialog(name: String, phone: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(18), dp(20), dp(8))
+        }
+        box.addView(IOS27.avatar(this, name, phone, 96))
+        box.addView(TextView(this).apply {
+            text = name
+            textSize = 20f
+            setTextColor(IOS27.text(this@MainActivity))
+            typeface = IOS27.fontTitle()
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(2))
+        })
+        box.addView(TextView(this).apply {
+            text = "\u2066\u200E$phone\u2069"
+            textSize = 13f
+            setTextColor(IOS27.muted(this@MainActivity))
+            gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_LTR
+            setPadding(0, 0, 0, dp(14))
+        })
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        actions.addView(IOS27.pill(this, "تماس", IOS27.successFill(this, 20), Color.WHITE, IOS27.Icon.PHONE) {
+            makeRemoteCall(phone)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+        })
+        actions.addView(IOS27.pill(this, "پیامک", IOS27.fill(this, 20), Color.WHITE, IOS27.Icon.SMS) {
+            switchTab(3)
+            if (::smsUiManager.isInitialized) smsUiManager.openChatWith(phone)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        box.addView(actions)
+        AlertDialog.Builder(this)
+            .setView(box)
+            .setNegativeButton("بستن", null)
+            .show()
     }
 
     // ==================== تب ۵: گزارشات ====================
@@ -1064,6 +1202,7 @@ class MainActivity : AppCompatActivity() {
         if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.VISIBLE
         if (::activeCallBar.isInitialized) activeCallBar.visibility = View.GONE
         if (!isIncoming) startCallTimer()
+        refreshInCallVisualState()
         refreshCallBar()
     }
 
@@ -1105,15 +1244,17 @@ class MainActivity : AppCompatActivity() {
         if (::callBarNumber.isInitialized) callBarNumber.text = "\u2066\u200E$callSessionNumber\u2069"
         if (::callBarDuration.isInitialized) callBarDuration.text = callBarStateText()
         if (::callBarMute.isInitialized) {
-            callBarMute.text = if (isMicMuted) "🔇" else "🎙️"
-            callBarMute.background = SamenGlass.withRipple(
-                SamenGlass.tinted(this, if (isMicMuted) colRed else colCard, 14, 0x55), 0x33FFFFFF
+            callBarMute.text = if (isMicMuted) "🔇" else "🎙"
+            callBarMute.background = IOS27.withRipple(
+                if (isMicMuted) IOS27.tinted(this, IOS27.DANGER, 30, 0x40)
+                else IOS27.glass(this, 30), 0x26FFFFFF
             )
         }
         if (::callBarSpeaker.isInitialized) {
-            callBarSpeaker.text = if (isSpeakerOn) "🔊" else "📞"
-            callBarSpeaker.background = SamenGlass.withRipple(
-                SamenGlass.tinted(this, if (isSpeakerOn) colGreen else colCard, 14, 0x55), 0x33FFFFFF
+            callBarSpeaker.text = if (isSpeakerOn) "🔊" else "🔈"
+            callBarSpeaker.background = IOS27.withRipple(
+                if (isSpeakerOn) IOS27.tinted(this, IOS27.SUCCESS, 30, 0x40)
+                else IOS27.glass(this, 30), 0x26FFFFFF
             )
         }
     }
@@ -1144,64 +1285,80 @@ class MainActivity : AppCompatActivity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = SamenGlass.glassPanel(this@MainActivity, 18)
-            setPadding(dp(12), dp(7), dp(8), dp(7))
+            background = IOS27.glassPanel(this@MainActivity, 24)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            elevation = dp(8).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(12), dp(2), dp(12), dp(4)) }
+            ).apply { setMargins(dp(12), dp(2), dp(12), dp(6)) }
         }
+        val avatar = IOS27.avatar(this, "", "", 40)
+        avatar.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) }
+        bar.addView(avatar)
+
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(0, 0, dp(8), 0)
+            setPadding(0, 0, dp(6), 0)
             isClickable = true
             setOnClickListener { restoreCallScreen() }
         }
         callBarName = TextView(this).apply {
             text = "مکالمه فعال"
             textSize = 13f
-            setTextColor(SamenGlass.TEXT)
-            setTypeface(null, Typeface.BOLD)
+            setTextColor(IOS27.text(this@MainActivity))
+            typeface = IOS27.fontTitle()
             maxLines = 1
         }
+        val subRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+        subRow.addView(View(this).apply {
+            background = IOS27.circle(this@MainActivity, IOS27.SUCCESS)
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(5) }
+        })
+        callBarDuration = TextView(this).apply {
+            text = ""
+            textSize = 10.5f
+            setTextColor(IOS27.success(this@MainActivity))
+            typeface = IOS27.fontTitle()
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        subRow.addView(callBarDuration)
         callBarNumber = TextView(this).apply {
             text = ""
             textSize = 10.5f
             setTextColor(SamenGlass.TEXT_MUTED)
             textDirection = View.TEXT_DIRECTION_LTR
             maxLines = 1
+            setPadding(dp(8), 0, 0, 0)
         }
-        callBarDuration = TextView(this).apply {
-            text = ""
-            textSize = 10.5f
-            setTextColor(colGreen)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(1), 0, 0)
-        }
+        subRow.addView(callBarNumber)
         info.addView(callBarName)
-        info.addView(callBarNumber)
-        info.addView(callBarDuration)
+        info.addView(subRow)
+        info.setOnClickListener { restoreCallScreen() }
         bar.addView(info)
 
-        fun barChip(label: String, color: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+        fun barChip(label: String, active: Boolean, onClick: () -> Unit): TextView = TextView(this).apply {
             text = label
-            textSize = 11f
+            textSize = 13f
             setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(SamenGlass.tinted(this@MainActivity, color, 14, 0x55), 0x33FFFFFF)
-            setPadding(dp(9), dp(9), dp(9), dp(9))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(5) }
+            background = IOS27.withRipple(
+                if (active) IOS27.tinted(this@MainActivity, IOS27.accent(this@MainActivity), 30, 0x33)
+                else IOS27.glass(this@MainActivity, 30),
+                0x26FFFFFF
+            )
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(5) }
             contentDescription = label
             setOnClickListener { onClick() }
+            IOS27.press(this)
         }
-        bar.addView(barChip("بازگشت", colAccent) { restoreCallScreen() })
-        callBarMute = barChip("🎙️", colCard) { toggleMicMute() }
-        callBarSpeaker = barChip("📞", colCard) {
+        callBarMute = barChip("🎙", false) { toggleMicMute() }
+        callBarSpeaker = barChip("🔊", false) {
             applyInCallAudioRoute(
                 if (selectedAudioRoute == CallAudioRouter.ROUTE_SPEAKER) CallAudioRouter.ROUTE_EARPIECE
                 else CallAudioRouter.ROUTE_SPEAKER
@@ -1209,7 +1366,18 @@ class MainActivity : AppCompatActivity() {
         }
         bar.addView(callBarMute)
         bar.addView(callBarSpeaker)
-        bar.addView(barChip("پایان", colRed) { endActiveCall() })
+        val endBtn = FrameLayout(this).apply {
+            background = IOS27.withRipple(IOS27.dangerFill(this@MainActivity, 30), 0x40FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(5) }
+            contentDescription = "پایان تماس"
+            isClickable = true
+            setOnClickListener { endActiveCall() }
+        }
+        endBtn.addView(IOS27.icon(this@MainActivity, IOS27.Icon.PHONE_DOWN, 18, Color.WHITE).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+        })
+        IOS27.press(endBtn)
+        bar.addView(endBtn)
         return bar
     }
 
@@ -1227,6 +1395,8 @@ class MainActivity : AppCompatActivity() {
         callSessionIncoming = false
         incomingRingSilenced = false
         callOverlayMinimized = false
+        if (::inCallAvatarRing.isInitialized) IOS27.stopPulse(inCallAvatarRing)
+        inCallVisualRinging = false
         stopLocalAudioBridge()
         if (::activeCallBar.isInitialized) activeCallBar.visibility = View.GONE
         if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.GONE
@@ -1493,6 +1663,7 @@ class MainActivity : AppCompatActivity() {
                 incomingRingSilenced = false
                 if (::inCallStatus.isInitialized) inCallStatus.setTextColor(SamenGlass.ACCENT_SOFT)
                 startCallTimer()
+                refreshInCallVisualState()
                 refreshCallBar()
                 if (::inCallWaitingPanel.isInitialized) inCallWaitingPanel.visibility = View.GONE
                 if (::btnInCallRejectSms.isInitialized) btnInCallRejectSms.visibility = View.GONE
@@ -1650,7 +1821,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(16), dp(20), dp(12))
         }
         box.addView(TextView(this).apply {
-            text = "Samen Pro — نسخه ۹.۰ Midnight Glass"
+            text = "Samen Pro — نسخه ۱۰.۰ iOS 27 Inspired"
             textSize = 18f
             setTextColor(colAccent)
             setTypeface(null, Typeface.BOLD)
@@ -1759,12 +1930,14 @@ class MainActivity : AppCompatActivity() {
     private fun buildBottomNav(): View {
         val wrapper = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            setPadding(dp(14), dp(4), dp(14), dp(14))
+            setPadding(dp(12), dp(2), dp(12), dp(12))
         }
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = SamenGlass.glassPanel(this@MainActivity, 26)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            gravity = Gravity.CENTER_VERTICAL
+            background = IOS27.glassPanel(this@MainActivity, 30)
+            setPadding(dp(5), dp(6), dp(5), dp(6))
+            elevation = dp(10).toFloat()
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
@@ -1772,25 +1945,52 @@ class MainActivity : AppCompatActivity() {
         }
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
         val tabItems = if (isHost) {
-            listOf(Pair(0, "داشبورد"), Pair(4, "بیشتر"))
+            listOf(Triple(0, "داشبورد", IOS27.Icon.DASHBOARD), Triple(5, "بیشتر", IOS27.Icon.MORE))
         } else {
-            listOf(Pair(0, "داشبورد"), Pair(1, "تماس"), Pair(2, "پیامک"), Pair(3, "مخاطبین"), Pair(4, "بیشتر"))
+            listOf(
+                Triple(0, "داشبورد", IOS27.Icon.DASHBOARD),
+                Triple(1, "تماس‌ها", IOS27.Icon.CALLS),
+                Triple(2, "شماره‌گیر", IOS27.Icon.DIALER),
+                Triple(3, "پیامک", IOS27.Icon.SMS),
+                Triple(4, "مخاطبین", IOS27.Icon.CONTACTS),
+                Triple(5, "بیشتر", IOS27.Icon.MORE)
+            )
         }
         navButtons.clear()
-        for ((tabIdx, label) in tabItems) {
-            val tv = TextView(this).apply {
-                text = label
+        navIcons.clear()
+        navLabels.clear()
+        for ((tabIdx, label, iconKind) in tabItems) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
                 tag = tabIdx
-                textSize = if (isHost) 12.5f else 11.5f
+                setPadding(dp(2), dp(7), dp(2), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(1), 0, dp(1), 0)
+                }
+                isClickable = true
+                setOnClickListener { switchTab(tabIdx) }
+                IOS27.press(this)
+            }
+            val iconView = IOS27.icon(this@MainActivity, iconKind, 21, SamenGlass.TEXT_MUTED)
+            iconView.layoutParams = LinearLayout.LayoutParams(dp(21), dp(21)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            val labelView = TextView(this).apply {
+                text = label
+                textSize = if (isHost) 10.5f else 9.5f
                 gravity = Gravity.CENTER
                 setTextColor(SamenGlass.TEXT_MUTED)
-                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-                setPadding(dp(2), dp(11), dp(2), dp(11))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
-                setOnClickListener { switchTab(tabIdx) }
+                typeface = IOS27.fontBody()
+                setPadding(0, dp(3), 0, 0)
+                maxLines = 1
             }
-            navButtons.add(tv)
-            nav.addView(tv)
+            item.addView(iconView)
+            item.addView(labelView)
+            navButtons.add(item)
+            navIcons.add(iconView)
+            navLabels.add(labelView)
+            nav.addView(item)
         }
         wrapper.addView(nav)
         return wrapper
@@ -1799,16 +1999,18 @@ class MainActivity : AppCompatActivity() {
     private fun switchTab(index: Int) {
         // حرکت بین بخش‌ها، صفحه تماس را کوچک می‌کند؛ نشست مکالمه دست‌نخورده می‌ماند.
         if (callSessionActive) minimizeCallScreen()
-        val safeIndex = if (deviceRole == RoleOnboardingManager.ROLE_HOST && index in 1..3) 0 else index
+        val isHost = deviceRole == RoleOnboardingManager.ROLE_HOST
+        // میزبان نوار شش‌تبی ندارد: شماره‌گیر و مخاطبین محلی روی میزبان معنا ندارند.
+        val safeIndex = if (isHost && (index == 2 || index == 4)) 0 else index
         activeTab = safeIndex
         if (safeIndex == 1) {
             ClientBridgeService.clearMissedCalls(this)
             ClientBridgeService.updateAppIconBadge(this)
             updateSmsNavBadge()
-        } else if (safeIndex == 2) {
+        } else if (safeIndex == 3) {
             if (::smsUiManager.isInitialized) smsUiManager.refreshThreads()
             updateSmsNavBadge()
-        } else if (safeIndex == 3) {
+        } else if (safeIndex == 4) {
             if (isConnected && contactsManager.getContacts().isEmpty()) {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
             }
@@ -1816,23 +2018,58 @@ class MainActivity : AppCompatActivity() {
         }
         tabDashboard.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
         tabCalls.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
-        tabSms.visibility = if (safeIndex == 2) View.VISIBLE else View.GONE
-        tabContacts.visibility = if (safeIndex == 3) View.VISIBLE else View.GONE
-        tabLogs.visibility = if (safeIndex == 4) View.VISIBLE else View.GONE
+        tabDialer.visibility = if (safeIndex == 2) View.VISIBLE else View.GONE
+        tabSms.visibility = if (safeIndex == 3) View.VISIBLE else View.GONE
+        tabContacts.visibility = if (safeIndex == 4) View.VISIBLE else View.GONE
+        tabLogs.visibility = if (safeIndex == 5) View.VISIBLE else View.GONE
 
         CommercialThemeEngine.applyFontRecursively(this, contentContainer)
-        navButtons.forEach { tv ->
-            val btnTabIdx = (tv.tag as? Int) ?: -1
-            if (btnTabIdx == safeIndex) {
-                tv.setTextColor(Color.WHITE)
-                tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-                tv.background = SamenGlass.accentFill(this, 20)
+        navButtons.forEachIndexed { i, item ->
+            val btnTabIdx = (item.tag as? Int) ?: -1
+            val selected = btnTabIdx == safeIndex
+            item.background = if (selected) {
+                IOS27.tinted(this, IOS27.accent(this), 20, 0x26)
             } else {
-                tv.setTextColor(SamenGlass.TEXT_MUTED)
-                tv.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL))
-                tv.background = null
+                null
+            }
+            navIcons.getOrNull(i)?.iconColor = if (selected) IOS27.accent(this) else SamenGlass.TEXT_MUTED
+            navLabels.getOrNull(i)?.let { label ->
+                label.setTextColor(if (selected) IOS27.TEXT else SamenGlass.TEXT_MUTED)
+                label.typeface = if (selected) IOS27.fontTitle() else IOS27.fontBody()
             }
         }
+        when (safeIndex) {
+            0 -> IOS27.appear(tabDashboard)
+            1 -> IOS27.appear(tabCalls)
+            2 -> IOS27.appear(tabDialer)
+            3 -> IOS27.appear(tabSms)
+            4 -> IOS27.appear(tabContacts)
+            5 -> IOS27.appear(tabLogs)
+        }
+    }
+
+    /** تب مستقل شماره‌گیر — شماره‌گیری از طریق همان مسیر CMD_DIAL امن انجام می‌شود. */
+    private fun buildDialerTab(): View {
+        val recent = callLogs.map { c ->
+            val name = if (c.name.isNotBlank()) c.name else contactsManager.resolveName(c.number)
+            name to c.number
+        }.distinctBy { it.second }
+        return IOS27Dialer(
+            context = this,
+            contactsProvider = {
+                contactsManager.getContacts().map { it.name to it.phone }
+            },
+            recentProvider = { recent },
+            simLabelProvider = {
+                when (selectedSimSlot) {
+                    0 -> sim1Label
+                    1 -> sim2Label
+                    else -> "سیم‌کارت خودکار"
+                }
+            },
+            onSimClick = { showSimPickerDialog() },
+            onCall = { number -> makeRemoteCall(normalizeDialString(number)) }
+        ).buildView()
     }
 
     // ==================== اتصال شبکه و بلوتوث ====================
@@ -1998,15 +2235,15 @@ class MainActivity : AppCompatActivity() {
     private fun updateSmsNavBadge() {
         if (deviceRole == RoleOnboardingManager.ROLE_HOST) return
         runOnUiThread {
-            val callBtn = navButtons.firstOrNull { (it.tag as? Int) == 1 }
-            if (callBtn != null) {
+            val callLabelIdx = navButtons.indexOfFirst { (it.tag as? Int) == 1 }
+            if (callLabelIdx >= 0) {
                 val missed = ClientBridgeService.getMissedCallsCount(this)
-                callBtn.text = if (missed > 0) "تماس ($missed)" else "تماس"
+                navLabels.getOrNull(callLabelIdx)?.text = if (missed > 0) "تماس‌ها ($missed)" else "تماس‌ها"
             }
-            val smsBtn = navButtons.firstOrNull { (it.tag as? Int) == 2 }
-            if (smsBtn != null) {
+            val smsLabelIdx = navButtons.indexOfFirst { (it.tag as? Int) == 3 }
+            if (smsLabelIdx >= 0) {
                 val totalSms = getTotalUnreadSmsCount()
-                smsBtn.text = if (totalSms > 0) "پیامک ($totalSms)" else "پیامک"
+                navLabels.getOrNull(smsLabelIdx)?.text = if (totalSms > 0) "پیامک ($totalSms)" else "پیامک"
             }
         }
     }
@@ -2315,7 +2552,7 @@ class MainActivity : AppCompatActivity() {
         appCard.addView(premiumDivider())
         appCard.addView(premiumRow("راهنمای راه‌اندازی", "آموزش گام‌به‌گام اتصال دو گوشی") { showBeginnerGuideDialog() })
         appCard.addView(premiumDivider())
-        appCard.addView(premiumRow("درباره Samen Pro", "نسخه ۹.۰ • Midnight Glass") { showAboutUsDialog() })
+        appCard.addView(premiumRow("درباره Samen Pro", "نسخه ۱۰.۰ • طراحی iOS 27 Inspired") { showAboutUsDialog() })
         root.addView(appCard)
 
         root.addView(premiumSectionTitle("گزارش زنده و عیب‌یابی"))
@@ -2367,197 +2604,160 @@ class MainActivity : AppCompatActivity() {
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = SamenGlass.backdrop(this@MainActivity)
-            setPadding(dp(22), dp(26), dp(22), dp(26))
+            background = IOS27.backdrop(this@MainActivity)
+            setPadding(dp(22), dp(14), dp(22), dp(22))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             isClickable = true
             isFocusable = true
         }
 
-        val topStatusRow = LinearLayout(this).apply {
+        // ---------- Top status strip ----------
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = SamenGlass.glass(this@MainActivity, 18, 0x16FFFFFF, 0x08FFFFFF)
-            setPadding(dp(14), dp(9), dp(14), dp(9))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(26) }
+            setPadding(0, 0, 0, dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        val qualityBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = IOS27.glass(this@MainActivity, 18)
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+        }
+        qualityBox.addView(View(this).apply {
+            background = IOS27.circle(this@MainActivity, IOS27.SUCCESS)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(6) }
+        })
         inCallQualityTv = TextView(this).apply {
-            text = "اتصال J2: آماده"
-            textSize = 11.5f
-            setTextColor(colGreen)
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            text = "اتصال J2 برقرار"
+            textSize = 11f
+            setTextColor(IOS27.muted(this@MainActivity))
         }
+        qualityBox.addView(inCallQualityTv)
+        topRow.addView(qualityBox)
         inCallDuplexTv = TextView(this).apply {
             text = "صدای شبکه"
-            textSize = 11.5f
-            setTextColor(SamenGlass.ACCENT_SOFT)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.END
-        }
-        topStatusRow.addView(inCallQualityTv)
-        topStatusRow.addView(inCallDuplexTv)
-        val minimizeChip = TextView(this).apply {
-            text = "⌄"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
+            textSize = 10.5f
+            setTextColor(IOS27.dim(this@MainActivity))
             gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(SamenGlass.glass(this@MainActivity, 14, 0x1CFFFFFF, 0x0AFFFFFF), 0x33FFFFFF)
-            setPadding(dp(10), dp(1), dp(10), dp(1))
-            contentDescription = "کوچک کردن صفحه تماس و بازگشت به برنامه"
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        topRow.addView(inCallDuplexTv)
+        val minimizeChip = FrameLayout(this).apply {
+            background = IOS27.withRipple(IOS27.glass(this@MainActivity, 18), 0x26FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+            isClickable = true
+            contentDescription = "کوچک کردن تماس و ادامه استفاده از برنامه"
             setOnClickListener { minimizeCallScreen() }
         }
-        topStatusRow.addView(minimizeChip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(8) })
-        overlay.addView(topStatusRow)
-
-        val avatarHolder = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(126), dp(126))
-        }
-        avatarHolder.addView(View(this).apply {
-            background = SamenGlass.ring(this@MainActivity, 0x554C9AFF, 1)
-            layoutParams = FrameLayout.LayoutParams(dp(126), dp(126))
+        minimizeChip.addView(IOS27.icon(this@MainActivity, IOS27.Icon.CHEVRON, 18, IOS27.text(this@MainActivity)).apply {
+            rotation = 90f
+            layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
         })
+        IOS27.press(minimizeChip)
+        topRow.addView(minimizeChip)
+        overlay.addView(topRow)
+
+        // ---------- Avatar ----------
+        val avatarHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(168), dp(168)).apply { topMargin = dp(22) }
+        }
+        val pulseRing = View(this).apply {
+            background = IOS27.ring(this@MainActivity, 0x330A84FF, 2)
+            layoutParams = FrameLayout.LayoutParams(dp(168), dp(168))
+        }
+        avatarHolder.addView(pulseRing)
         inCallAvatar = TextView(this).apply {
             text = "📞"
-            textSize = 30f
+            textSize = 38f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = SamenGlass.glass(this@MainActivity, 60, 0x26FFFFFF, 0x0CFFFFFF, 0x33FFFFFF)
-            layoutParams = FrameLayout.LayoutParams(dp(104), dp(104), Gravity.CENTER)
+            background = IOS27.glass(this@MainActivity, 66, 0x33FFFFFF, 0x14FFFFFF, 0x33FFFFFF)
+            layoutParams = FrameLayout.LayoutParams(dp(132), dp(132), Gravity.CENTER)
         }
         avatarHolder.addView(inCallAvatar)
         overlay.addView(avatarHolder)
+        inCallAvatarRing = pulseRing
 
         inCallName = TextView(this).apply {
             text = "مخاطب ناشناس"
-            textSize = 25f
-            setTextColor(SamenGlass.TEXT)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            textSize = 27f
+            setTextColor(IOS27.text(this@MainActivity))
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, dp(4))
+            setPadding(0, dp(20), 0, dp(3))
+            maxLines = 1
         }
         overlay.addView(inCallName)
 
         inCallNumber = TextView(this).apply {
             text = ""
-            textSize = 14f
-            setTextColor(SamenGlass.TEXT_MUTED)
+            textSize = 14.5f
+            setTextColor(IOS27.muted(this@MainActivity))
             textDirection = View.TEXT_DIRECTION_LTR
             gravity = Gravity.CENTER
+            letterSpacing = 0.02f
         }
         overlay.addView(inCallNumber)
 
         inCallStatus = TextView(this).apply {
-            text = "تماس ورودی از گوشی اول..."
-            textSize = 14f
-            setTextColor(SamenGlass.ACCENT_SOFT)
-            setTypeface(null, Typeface.BOLD)
+            text = "تماس ورودی"
+            textSize = 13f
+            setTextColor(IOS27.ACCENT_SOFT)
             gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(18))
+            setPadding(dp(16), dp(7), dp(16), dp(7))
+            background = IOS27.tinted(this@MainActivity, IOS27.accent(this@MainActivity), 18, 0x1F)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
         }
         overlay.addView(inCallStatus)
 
-        val routeLabel = TextView(this).apply {
-            text = "مسیر خروجی صدا"
+        overlay.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) })
+
+        // ---------- Ringing hint ----------
+        overlay.addView(TextView(this).apply {
+            text = "برای قطع زنگ، دکمه کاهش صدا را فشار دهید — تماس رد نمی‌شود"
             textSize = 10.5f
-            setTextColor(SamenGlass.TEXT_DIM)
-            letterSpacing = 0.06f
+            setTextColor(IOS27.dim(this@MainActivity))
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(8))
-        }
-        overlay.addView(routeLabel)
+            setPadding(dp(8), 0, dp(8), dp(6))
+        })
 
-        val routeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = SamenGlass.glass(this@MainActivity, 20, 0x12FFFFFF, 0x06FFFFFF)
-            setPadding(dp(5), dp(5), dp(5), dp(5))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(20) }
-        }
-        fun routeButton(label: String, route: Int): TextView = TextView(this).apply {
-            text = label
-            textSize = 11.5f
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(11), dp(6), dp(11))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                setMargins(dp(2), 0, dp(2), 0)
-            }
-            setOnClickListener { applyInCallAudioRoute(route) }
-        }
-        btnInCallEarpiece = routeButton("گوشی", CallAudioRouter.ROUTE_EARPIECE)
-        btnInCallSpeaker = routeButton("بلندگو", CallAudioRouter.ROUTE_SPEAKER)
-        btnInCallBluetooth = routeButton("بلوتوث", CallAudioRouter.ROUTE_BLUETOOTH)
-        routeRow.addView(btnInCallEarpiece)
-        routeRow.addView(btnInCallSpeaker)
-        routeRow.addView(btnInCallBluetooth)
-        overlay.addView(routeRow)
-
-        val midRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(10))
-        }
-        btnInCallMute = circleActionBtn("میکروفون", colCard) {
-            toggleMicMute()
-        }
-        val btnAudioSync = circleActionBtn("صدای شبکه", colPurple) {
-            if (callAudioRouter == null) {
-                sendStartAudioCommandToHost()
-                startLocalAudioBridge()
-                Toast.makeText(this, "کانال صدای مکالمه فعال شد", Toast.LENGTH_SHORT).show()
-            } else {
-                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
-                stopLocalAudioBridge()
-                Toast.makeText(this, "کانال صدای مکالمه متوقف شد", Toast.LENGTH_SHORT).show()
-            }
-        }
-        midRow.addView(btnInCallMute)
-        midRow.addView(btnAudioSync)
-        overlay.addView(midRow)
-
-        // ------- پنل تماس در انتظار (به سبکه iPhone) -------
+        // ---------- Waiting panel ----------
         inCallWaitingPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = SamenGlass.tinted(this@MainActivity, colAmber, 22, 0x2A)
+            background = IOS27.tinted(this@MainActivity, IOS27.WARNING, 22, 0x26)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
+            ).apply { bottomMargin = dp(10) }
         }
         inCallWaitingPanel.addView(TextView(this).apply {
-            text = "⏳ تماس در انتظار"
-            textSize = 11.5f
-            setTextColor(colAmber)
-            setTypeface(null, Typeface.BOLD)
+            text = "تماس در انتظار"
+            textSize = 11f
+            setTextColor(IOS27.WARNING)
+            typeface = IOS27.fontTitle()
         })
         inCallWaitingName = TextView(this).apply {
             text = ""
             textSize = 18f
-            setTextColor(SamenGlass.TEXT)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setTextColor(IOS27.text(this@MainActivity))
+            typeface = IOS27.fontTitle()
             setPadding(0, dp(3), 0, 0)
         }
         inCallWaitingNumber = TextView(this).apply {
             text = ""
             textSize = 12.5f
-            setTextColor(SamenGlass.TEXT_MUTED)
+            setTextColor(IOS27.muted(this@MainActivity))
             textDirection = View.TEXT_DIRECTION_LTR
         }
         inCallWaitingActive = TextView(this).apply {
             text = ""
             textSize = 11.5f
-            setTextColor(colGreen)
+            setTextColor(IOS27.success(this@MainActivity))
             setPadding(0, dp(2), 0, dp(6))
         }
         inCallWaitingPanel.addView(inCallWaitingName)
@@ -2571,29 +2771,30 @@ class MainActivity : AppCompatActivity() {
             text = label
             textSize = 12f
             setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
+            typeface = IOS27.fontTitle()
             gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(SamenGlass.solid(this@MainActivity, color, 14), 0x33FFFFFF)
+            background = IOS27.withRipple(IOS27.solid(this@MainActivity, color, 14), 0x33FFFFFF)
             setPadding(dp(4), dp(11), dp(4), dp(11))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(6)
             }
             setOnClickListener { onClick() }
+            IOS27.press(this)
         }
-        waitBtns.addView(waitBtn("انتظار و پاسخ", colGreen) {
+        waitBtns.addView(waitBtn("انتظار و پاسخ", IOS27.SUCCESS) {
             ClientBridgeService.stopRingtone()
             sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
             SamenNotifier.cancelWaiting(this)
             inCallWaitingPanel.visibility = View.GONE
             inCallStatus.text = "در حال اتصال به تماس دوم..."
         })
-        waitBtns.addView(waitBtn("رد تماس", colRed) {
+        waitBtns.addView(waitBtn("رد تماس", IOS27.DANGER) {
             sendEncryptedToHost(JSONObject().put("type", "CMD_REJECT_CALL").toString())
             SamenNotifier.cancelWaiting(this)
             inCallWaitingPanel.visibility = View.GONE
             inCallStatus.text = "تماس دوم رد شد"
         })
-        waitBtns.addView(waitBtn("پایان و پاسخ", colAmber) {
+        waitBtns.addView(waitBtn("پایان و پاسخ", IOS27.WARNING) {
             sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
             uiHandler.postDelayed({
                 sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
@@ -2606,20 +2807,108 @@ class MainActivity : AppCompatActivity() {
         inCallWaitingPanel.addView(waitBtns)
         overlay.addView(inCallWaitingPanel)
 
-        overlay.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) })
-
-        val bottomRow = LinearLayout(this).apply {
+        // ---------- Active call controls ----------
+        val activePanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val routeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            background = IOS27.glass(this@MainActivity, 22, 0x16FFFFFF, 0x08FFFFFF)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        fun routeButton(label: String, route: Int): TextView = TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            typeface = IOS27.fontBody()
+            setPadding(dp(6), dp(11), dp(6), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            setOnClickListener { applyInCallAudioRoute(route) }
+        }
+        btnInCallEarpiece = routeButton("گوشی", CallAudioRouter.ROUTE_EARPIECE)
+        btnInCallSpeaker = routeButton("بلندگو", CallAudioRouter.ROUTE_SPEAKER)
+        btnInCallBluetooth = routeButton("بلوتوث", CallAudioRouter.ROUTE_BLUETOOTH)
+        routeRow.addView(btnInCallEarpiece)
+        routeRow.addView(btnInCallSpeaker)
+        routeRow.addView(btnInCallBluetooth)
+        activePanel.addView(routeRow)
+
+        val midRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, dp(4))
+        }
+        fun roundAction(label: String, color: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 9.5f
+            setTextColor(IOS27.muted(this@MainActivity))
+            gravity = Gravity.CENTER
+            typeface = IOS27.fontBody()
+            background = IOS27.withRipple(IOS27.glass(this@MainActivity, 34), 0x26FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(64), dp(64)).apply { setMargins(dp(9), 0, dp(9), 0) }
+            contentDescription = label
+            setOnClickListener { onClick() }
+            IOS27.press(this)
+        }
+        btnInCallMute = roundAction("میکروفون", IOS27.CARD) { toggleMicMute() }
+        val btnAudioSync = roundAction("صدای شبکه", IOS27.CARD) {
+            if (callAudioRouter == null) {
+                sendStartAudioCommandToHost()
+                startLocalAudioBridge()
+                Toast.makeText(this, "کانال صدای مکالمه فعال شد", Toast.LENGTH_SHORT).show()
+            } else {
+                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+                stopLocalAudioBridge()
+                Toast.makeText(this, "کانال صدای مکالمه متوقف شد", Toast.LENGTH_SHORT).show()
+            }
+        }
+        midRow.addView(btnInCallMute)
+        midRow.addView(btnAudioSync)
+        activePanel.addView(midRow)
+        overlay.addView(activePanel)
+        inCallActivePanel = activePanel
+
+        // ---------- Answer / decline / end ----------
+        inCallAnswerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        btnInCallRejectSms = TextView(this).apply {
+            text = "پیامک"
+            textSize = 11f
+            setTextColor(IOS27.WARNING)
+            gravity = Gravity.CENTER
+            typeface = IOS27.fontTitle()
+            background = IOS27.withRipple(IOS27.tinted(this@MainActivity, IOS27.WARNING, 34, 0x2E), 0x33FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(62), dp(62)).apply { setMargins(dp(8), 0, dp(8), 0) }
+            contentDescription = "رد تماس با پیامک"
+            setOnClickListener {
+                val targetNum = inCallNumber.text.toString().replace("\u2066", "").replace("\u2069", "").trim()
+                ClientBridgeService.stopRingtone()
+                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+                hideInCallScreen()
+                if (targetNum.isNotBlank()) showQuickRejectSmsDialog(targetNum)
+            }
+            IOS27.press(this)
         }
         btnInCallAnswer = TextView(this).apply {
             text = "پاسخ"
             textSize = 15f
             setTextColor(Color.WHITE)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            typeface = IOS27.fontTitle()
             gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(SamenGlass.successFill(this@MainActivity, 22), 0x40FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(112), dp(60)).apply { setMargins(dp(5), 0, dp(5), 0) }
+            background = IOS27.withRipple(IOS27.successFill(this@MainActivity, 40), 0x40FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply { setMargins(dp(10), 0, dp(10), 0) }
+            contentDescription = "پاسخ به تماس"
             setOnClickListener {
                 ClientBridgeService.stopRingtone()
                 incomingRingSilenced = false
@@ -2630,52 +2919,58 @@ class MainActivity : AppCompatActivity() {
                     startLocalAudioBridge()
                 }
                 startCallTimer()
-                if (::inCallStatus.isInitialized) inCallStatus.setTextColor(SamenGlass.ACCENT_SOFT)
-                btnInCallAnswer.visibility = View.GONE
-                btnInCallRejectSms.visibility = View.GONE
+                refreshInCallVisualState()
                 refreshCallBar()
             }
+            IOS27.press(this)
         }
-        val btnEnd = TextView(this).apply {
-            text = "پایان تماس"
-            textSize = 15f
+        btnInCallEnd = TextView(this).apply {
+            text = "رد"
+            textSize = 14f
             setTextColor(Color.WHITE)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            typeface = IOS27.fontTitle()
             gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(SamenGlass.dangerFill(this@MainActivity, 22), 0x40FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(132), dp(60)).apply { setMargins(dp(5), 0, dp(5), 0) }
+            background = IOS27.withRipple(IOS27.dangerFill(this@MainActivity, 34), 0x40FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(62), dp(62)).apply { setMargins(dp(8), 0, dp(8), 0) }
+            contentDescription = "پایان یا رد تماس"
             setOnClickListener {
                 ClientBridgeService.stopRingtone()
                 sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
                 sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
                 hideInCallScreen()
             }
+            IOS27.press(this)
         }
-        btnInCallRejectSms = TextView(this).apply {
-            text = "رد + پیامک"
-            textSize = 13f
-            setTextColor(SamenGlass.TEXT)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(SamenGlass.tinted(this@MainActivity, colAmber, 22, 0x2A), 0x33FFFFFF)
-            layoutParams = LinearLayout.LayoutParams(dp(112), dp(60)).apply { setMargins(dp(5), 0, dp(5), 0) }
-            setOnClickListener {
-                val targetNum = inCallNumber.text.toString().replace("\u2066", "").replace("\u2069", "").trim()
-                ClientBridgeService.stopRingtone()
-                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
-                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
-                hideInCallScreen()
-                if (targetNum.isNotBlank()) showQuickRejectSmsDialog(targetNum)
-            }
-        }
-        bottomRow.addView(btnInCallAnswer)
-        bottomRow.addView(btnEnd)
-        bottomRow.addView(btnInCallRejectSms)
-        overlay.addView(bottomRow)
+        inCallAnswerRow.addView(btnInCallRejectSms)
+        inCallAnswerRow.addView(btnInCallAnswer)
+        inCallAnswerRow.addView(btnInCallEnd)
+        overlay.addView(inCallAnswerRow)
 
         applyInCallAudioRoute(CallAudioRouter.ROUTE_EARPIECE)
+        IOS27.appear(inCallAnswerRow, 60)
         return overlay
     }
+
+    /** وضعیت ظاهری صفحه تماس را با تايمر و نوع تماس هم‌گام می‌کند (بدون تغییر منطق صدا). */
+    private fun refreshInCallVisualState() {
+        if (!::inCallOverlay.isInitialized) return
+        val ringing = callSessionActive && !isCallTimerRunning
+        if (::btnInCallAnswer.isInitialized) {
+            btnInCallAnswer.visibility = if (ringing && callSessionIncoming) View.VISIBLE else View.GONE
+            btnInCallRejectSms.visibility = if (ringing && callSessionIncoming) View.VISIBLE else View.GONE
+        }
+        if (::inCallActivePanel.isInitialized) {
+            inCallActivePanel.visibility = if (isCallTimerRunning) View.VISIBLE else View.GONE
+        }
+        if (::btnInCallEnd.isInitialized) {
+            btnInCallEnd.text = if (isCallTimerRunning) "پایان" else if (callSessionIncoming) "رد" else "لغو"
+        }
+        if (::inCallAvatarRing.isInitialized && ringing != inCallVisualRinging) {
+            inCallVisualRinging = ringing
+            if (ringing) IOS27.pulse(inCallAvatarRing) else IOS27.stopPulse(inCallAvatarRing)
+        }
+    }
+
 
     private fun showPremiumSettings() {
         SettingsProManager.show(

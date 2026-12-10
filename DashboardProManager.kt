@@ -73,6 +73,7 @@ class DashboardProManager(
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
             setPadding(dp(18), dp(10), dp(18), dp(28))
         }
 
@@ -80,7 +81,7 @@ class DashboardProManager(
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(16))
+            setPadding(0, 0, 0, dp(14))
         }
         val brandCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -88,35 +89,26 @@ class DashboardProManager(
         }
         brandCol.addView(TextView(context).apply {
             text = "Samen Pro"
-            textSize = 22f
+            textSize = 24f
             setTextColor(textColor)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            letterSpacing = 0.01f
+            typeface = IOS27.fontTitle()
+            letterSpacing = -0.01f
         })
         brandCol.addView(TextView(context).apply {
-            text = if (isHostRole) "میزبان سیم‌کارت • نسخه ۹.۳.۳" else "گوشی اصلی • نسخه ۹.۳.۳"
+            text = if (isHostRole) "میزبان سیم‌کارت • نسخه ۱۰.۰" else "گوشی همراه • نسخه ۱۰.۰"
             textSize = 11.5f
             setTextColor(textDim)
-            setPadding(0, dp(3), 0, 0)
+            setPadding(0, dp(2), 0, 0)
         })
 
-        val settingsBtn = TextView(context).apply {
-            text = "تنظیمات"
-            textSize = 12f
-            setTextColor(textColor)
-            gravity = Gravity.CENTER
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            setPadding(dp(16), dp(9), dp(16), dp(9))
-            SamenGlass.applyClickable(this, SamenGlass.glass(context, 18, 0x14FFFFFF, 0x08FFFFFF))
-            setOnClickListener { onOpenSettingsMenu() }
-        }
-
-        val themeBtn = TextView(context).apply {
-            text = if (ThemeManager.isDark(context)) "🌙" else "☀️"
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(9), dp(10), dp(9))
-            SamenGlass.applyClickable(this, SamenGlass.glass(context, 18, 0x14FFFFFF, 0x08FFFFFF))
+        val themeBtn = IOS27.iconButton(
+            context,
+            if (ThemeManager.isDark(context)) IOS27.Icon.DASHBOARD else IOS27.Icon.DASHBOARD,
+            18,
+            IOS27.muted(context),
+            IOS27.glass(context, 22)
+        ).apply {
+            contentDescription = "تغییر تم روشن و تاریک"
             setOnClickListener {
                 val next = if (ThemeManager.isDark(context)) ThemeManager.MODE_LIGHT else ThemeManager.MODE_DARK
                 ThemeManager.setMode(context, next)
@@ -124,20 +116,26 @@ class DashboardProManager(
                 (context as? android.app.Activity)?.recreate()
             }
         }
+        val settingsBtn = IOS27.iconButton(
+            context, IOS27.Icon.MORE, 18, IOS27.text(context), IOS27.glass(context, 22)
+        ).apply {
+            contentDescription = "تنظیمات"
+            setOnClickListener { onOpenSettingsMenu() }
+        }
         header.addView(brandCol)
         header.addView(themeBtn)
         header.addView(settingsBtn)
         root.addView(header)
 
-        // ---------- Hero status card ----------
+        // ---------- Hero connection card ----------
         val hero = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = SamenGlass.glass(context, 28, 0x24FFFFFF, 0x0AFFFFFF, 0x2EFFFFFF)
+            background = IOS27.glass(context, 30, 0x24FFFFFF, 0x0AFFFFFF, 0x26FFFFFF)
             setPadding(dp(20), dp(18), dp(20), dp(18))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
+            ).apply { bottomMargin = dp(14) }
         }
 
         val heroTop = LinearLayout(context).apply {
@@ -145,12 +143,12 @@ class DashboardProManager(
             gravity = Gravity.CENTER_VERTICAL
         }
         statusDot = View(context).apply {
-            background = SamenGlass.ring(context, rose, 2)
+            background = IOS27.ring(context, rose, 2)
             layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) }
         }
         val heroLabel = TextView(context).apply {
             text = "وضعیت اتصال"
-            textSize = 11.5f
+            textSize = 11f
             setTextColor(textDim)
             letterSpacing = 0.06f
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -158,9 +156,9 @@ class DashboardProManager(
         transportBadgeTv = TextView(context).apply {
             text = "آفلاین"
             textSize = 10.5f
-            setTextColor(SamenGlass.ACCENT_SOFT)
-            setTypeface(null, Typeface.BOLD)
-            background = SamenGlass.tinted(context, SamenGlass.ACCENT, 20, 0x22)
+            setTextColor(IOS27.ACCENT_SOFT)
+            typeface = IOS27.fontTitle()
+            background = IOS27.tinted(context, IOS27.ACCENT, 20, 0x22)
             setPadding(dp(11), dp(4), dp(11), dp(4))
         }
         heroTop.addView(statusDot)
@@ -169,10 +167,10 @@ class DashboardProManager(
 
         statusTitleTv = TextView(context).apply {
             text = if (isHostRole) "سرویس میزبان خاموش است" else "در حال جستجوی گوشی اول..."
-            textSize = 20f
+            textSize = 22f
             setTextColor(textColor)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
-            setPadding(0, dp(12), 0, dp(4))
+            typeface = IOS27.fontTitle()
+            setPadding(0, dp(12), 0, dp(3))
         }
         statusSubTv = TextView(context).apply {
             text = "ارتباط محلی و امن بین دو گوشی • اولویت خودکار شبکه"
@@ -182,42 +180,43 @@ class DashboardProManager(
         }
         statsRowTv = TextView(context).apply {
             text = "اپراتور: -   •   باتری: -%"
-            textSize = 12f
-            setTextColor(0xFFC9DAF5.toInt())
-            background = SamenGlass.tinted(context, SamenGlass.ACCENT, 12, 0x14)
+            textSize = 11.5f
+            setTextColor(IOS27.muted(context))
+            background = IOS27.glass(context, 14, 0x12FFFFFF, 0x06FFFFFF)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
-        }
-        alertBannerTv = TextView(context).apply {
-            textSize = 12f
-            setTextColor(amber)
-            background = SamenGlass.tinted(context, SamenGlass.WARNING, 12, 0x1F)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
+        alertBannerTv = TextView(context).apply {
+            textSize = 11.5f
+            setTextColor(amber)
+            background = IOS27.tinted(context, IOS27.WARNING, 14, 0x1F)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(9) }
+        }
         mainActionBtn = TextView(context).apply {
             text = if (isHostRole) "روشن کردن سرویس گوشی اول" else "اتصال هوشمند به گوشی اول"
             textSize = 14f
             setTextColor(Color.WHITE)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            typeface = IOS27.fontTitle()
             gravity = Gravity.CENTER
-            background = SamenGlass.withRipple(
-                if (isHostRole) SamenGlass.successFill(context, 16) else SamenGlass.accentFill(context, 16),
-                0x40FFFFFF
-            )
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = if (isHostRole) {
+                IOS27.withRipple(IOS27.successFill(context, 20), 0x40FFFFFF)
+            } else {
+                IOS27.withRipple(IOS27.fill(context, 20), 0x40FFFFFF)
+            }
+            setPadding(dp(16), dp(15), dp(16), dp(15))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+            ).apply { topMargin = dp(14) }
             setOnClickListener { onToggleService() }
         }
 
@@ -229,7 +228,35 @@ class DashboardProManager(
         hero.addView(mainActionBtn)
         root.addView(hero)
 
-        // بخش «دستگاه‌ها» طبق درخواست کاربر حذف شد.
+        // ---------- Device cards ----------
+        root.addView(sectionHeader("دستگاه‌ها"))
+        val deviceRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+
+        val thisCard = deviceCard(
+            title = "این گوشی",
+            subtitle = if (isHostRole) "میزبان سیم‌کارت" else "گوشی همراه (کلاینت)",
+            icon = if (isHostRole) "S" else "C",
+            stateText = "فعال",
+            stateColor = emerald
+        )
+        thisDeviceStateTv = thisCard.second
+        val otherCard = deviceCard(
+            title = if (isHostRole) "گوشی دوم" else "گوشی اول",
+            subtitle = if (isHostRole) "کلاینت متصل" else "میزبان سیم‌کارت",
+            icon = if (isHostRole) "C" else "S",
+            stateText = "آفلاین",
+            stateColor = muted
+        )
+        hostDeviceStateTv = otherCard.second
+        deviceRow.addView(thisCard.first)
+        deviceRow.addView(otherCard.first)
+        root.addView(deviceRow)
 
         // ---------- Remote network tiles ----------
         if (!isHostRole) {
@@ -239,7 +266,7 @@ class DashboardProManager(
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(18) }
+                ).apply { bottomMargin = dp(16) }
             }
 
             fun createUniformTile(
@@ -250,27 +277,29 @@ class DashboardProManager(
                 val tile = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    background = SamenGlass.withRipple(SamenGlass.glass(context, 20))
-                    setPadding(dp(6), dp(16), dp(6), dp(14))
+                    background = IOS27.withRipple(IOS27.glass(context, 22))
+                    setPadding(dp(6), dp(15), dp(6), dp(13))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         marginEnd = dp(8)
                     }
                     setOnClickListener { onClick() }
+                    IOS27.press(this)
                 }
                 val valueTv = TextView(context).apply {
                     text = valueText
                     textSize = 12f
                     setTextColor(rose)
-                    setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                    typeface = IOS27.fontTitle()
                     gravity = Gravity.CENTER
                     maxLines = 2
                 }
                 val labelTv = TextView(context).apply {
                     text = labelText
-                    textSize = 10.5f
+                    textSize = 10f
                     setTextColor(textDim)
                     gravity = Gravity.CENTER
-                    setPadding(0, dp(8), 0, 0)
+                    setPadding(0, dp(7), 0, 0)
+                    maxLines = 1
                 }
                 tile.addView(valueTv)
                 tile.addView(labelTv)
@@ -289,13 +318,13 @@ class DashboardProManager(
             }
             hostHotspotTileIcon = hotspotTile.second.first
             hostHotspotTileLabel = hotspotTile.second.second
-            val btTile = createUniformTile("اینترنت بلوتوث", "خاموش") {
+            val btTile = createUniformTile("بلوتوث", "خاموش") {
                 isHostBtTetherOn = !isHostBtTetherOn
                 onToggleHostBtTether(isHostBtTetherOn)
             }
             hostBtTileIcon = btTile.second.first
             hostBtTileLabel = btTile.second.second
-            hostBtTileLabel?.setPadding(0, 0, 0, 0)
+            hostBtTileLabel?.setPadding(0, dp(7), 0, 0)
 
             netRow.addView(dataTile.first)
             netRow.addView(hotspotTile.first)
@@ -305,9 +334,9 @@ class DashboardProManager(
 
         // ---------- Latest OTP ----------
         latestOtpTv = TextView(context).apply {
-            textSize = 12f
+            textSize = 11.5f
             setTextColor(emerald)
-            background = SamenGlass.tinted(context, emerald, 14, 0x1C)
+            background = IOS27.tinted(context, IOS27.SUCCESS, 16, 0x1C)
             setPadding(dp(12), dp(9), dp(12), dp(9))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -326,13 +355,74 @@ class DashboardProManager(
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        quickRow.addView(quickAction("همگام‌سازی", "پیامک، تماس، مخاطبین") { onSyncAll() })
-        quickRow.addView(quickAction("تنظیمات", "صدا، شبکه، لایسنس") { onOpenSettingsMenu() })
+        quickRow.addView(quickAction("همگام‌سازی", "پیامک، تماس و مخاطبین", IOS27.Icon.SMS) { onSyncAll() })
+        quickRow.addView(quickAction("اتصال", "وای‌فای، بلوتوث و QR", IOS27.Icon.DIALER) { onOpenConnections() })
+        quickRow.addView(quickAction("تنظیمات", "صدا، شبکه و ابزارها", IOS27.Icon.MORE) { onOpenSettingsMenu() })
         root.addView(quickRow)
 
         scroll.addView(root)
         return scroll
     }
+
+    /** کارت دستگاه با نشانگر وضعیت؛ خروجی: (کارت، متن وضعیت) */
+    private fun deviceCard(
+        title: String,
+        subtitle: String,
+        icon: String,
+        stateText: String,
+        stateColor: Int
+    ): Pair<LinearLayout, TextView> {
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = IOS27.glass(context, 22)
+            setPadding(dp(14), dp(14), dp(14), dp(13))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+        val top = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(TextView(context).apply {
+            text = icon
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            typeface = IOS27.fontTitle()
+            gravity = Gravity.CENTER
+            background = IOS27.fill(context, 18)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        })
+        val dot = View(context).apply {
+            background = IOS27.circle(context, stateColor)
+            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(8) }
+        }
+        top.addView(dot)
+        card.addView(top)
+        card.addView(TextView(context).apply {
+            text = title
+            textSize = 13.5f
+            setTextColor(textColor)
+            typeface = IOS27.fontTitle()
+            setPadding(0, dp(10), 0, dp(2))
+        })
+        card.addView(TextView(context).apply {
+            text = subtitle
+            textSize = 10.5f
+            setTextColor(textDim)
+            maxLines = 1
+        })
+        val state = TextView(context).apply {
+            text = stateText
+            textSize = 11f
+            setTextColor(stateColor)
+            typeface = IOS27.fontTitle()
+            setPadding(0, dp(6), 0, 0)
+        }
+        card.addView(state)
+        return Pair(card, state)
+    }
+
 
     // ---------- Public state API (unchanged) ----------
     fun updateHostNetworkState(
@@ -484,30 +574,35 @@ class DashboardProManager(
         return row
     }
 
-    private fun quickAction(title: String, subtitle: String, onClick: () -> Unit): LinearLayout {
+    private fun quickAction(title: String, subtitle: String, kind: IOS27.Icon, onClick: () -> Unit): LinearLayout {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = SamenGlass.withRipple(SamenGlass.glass(context, 20))
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+            background = IOS27.withRipple(IOS27.glass(context, 22))
+            setPadding(dp(13), dp(13), dp(13), dp(13))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(8)
             }
             setOnClickListener { onClick() }
+            IOS27.press(this)
         }
+        card.addView(IOS27.icon(context, kind, 20, IOS27.accent(context)))
         card.addView(TextView(context).apply {
             text = title
-            textSize = 13f
+            textSize = 12.5f
             setTextColor(textColor)
-            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            typeface = IOS27.fontTitle()
+            setPadding(0, dp(9), 0, 0)
         })
         card.addView(TextView(context).apply {
             text = subtitle
-            textSize = 10.5f
+            textSize = 9.5f
             setTextColor(textDim)
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(3), 0, 0)
+            maxLines = 2
         })
         return card
     }
+
 
     private fun dp(v: Int): Int = SamenGlass.dp(context, v)
 }
