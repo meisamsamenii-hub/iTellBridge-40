@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { query } from '../db.js';
 import { requireAdmin } from '../auth.js';
 import { genCode, genCustomerCode, addMonths, audit, ok, fail } from '../utils.js';
+import { sendWebhook } from '../webhooks.js';
 
 const router = new Hono();
 
@@ -97,6 +98,14 @@ router.post('/:id/approve', requireAdmin(), async (c) => {
     await query(c.env, `INSERT INTO license_events (license_id, event_type, actor, metadata) VALUES ($1,'created',$2,$3)`,
       [license.id, c.get('admin').username, JSON.stringify({ subscriptionMonths, isPermanent, startsAt, endsAt })]);
     await audit(c.env, c.get('admin').sub, 'approve_activation', 'activation_request', reqRow.id, { customerId: customer.id, licenseId: license.id }, clientIp(c));
+    await sendWebhook(c.env, 'license.created', customer, {
+      customerCode: customer.customer_code,
+      licenseId: license.id,
+      status: license.status,
+      startsAt: license.starts_at,
+      endsAt: license.ends_at,
+      isPermanent: license.is_permanent,
+    });
     return ok(c, { customer, device, license });
   } catch (e) { return fail(c, 500, e.message); }
 });

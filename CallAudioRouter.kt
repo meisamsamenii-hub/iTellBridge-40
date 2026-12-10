@@ -106,6 +106,22 @@ class CallAudioRouter(
 
     @Volatile var downlinkMode: String = "غیرفعال"
         private set
+
+    @Volatile var injectionStatus: String = "تزریق Uplink غیرفعال"
+        private set
+
+    @Volatile private var appliedMixerControls: List<String> = emptyList()
+    /** روی گوشی اول با Root صدای رسانه به Uplink می‌رود، پس ترک پخش باید Media باشد. */
+    @Volatile private var hostUplinkMediaMode: Boolean = false
+
+    private val FALLBACK_INCALL_CONTROLS = arrayOf(
+        "Incall_Music Audio Mixer MultiMedia1",
+        "Incall_Music Audio Mixer MultiMedia2",
+        "Incall_Music_2 Audio Mixer MultiMedia2",
+        "Voice Tx Mixer SLIM_0_TX_Voice",
+        "MultiMedia1 Mixer VOICE_UPLINK",
+        "MultiMedia2 Mixer VOICE_UPLINK"
+    )
     @Volatile var downlinkIsRealCall: Boolean = false
         private set
 
@@ -135,7 +151,8 @@ class CallAudioRouter(
             }
         } catch (_: Exception) {}
 
-        val hasRoot = isHostMode && checkRootAccess()
+        // بررسی Root کش می‌شود تا هر تماس پنجرهٔ SuperSU باز نکند و رشتهٔ اصلی بلاک نشود.
+        val hasRoot = isHostMode && DownlinkCapture.hasRoot()
         if (!isHostMode) {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         }
@@ -154,7 +171,9 @@ class CallAudioRouter(
                     val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(2)
                     audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 2.coerceAtMost(maxV), 0)
                 } catch (_: Exception) {}
+                hostUplinkMediaMode = true
                 enableRootIncallInjection(true)
+                startInjectionWatchdog()
             } else {
                 setAudioRoute(ROUTE_SPEAKER)
                 try {
@@ -209,28 +228,85 @@ class CallAudioRouter(
         startStatsMonitor()
     }
 
+    /**
+     * تزریق صدای گوشی دوم به مسیر ارسال تماس (Uplink) روی گوشی اول.
+     *
+     * نکتهٔ کلیدی که در نسخهٔ قبل شکسته بود: کنترل‌های میکسر «Incall_Music» فقط
+     * جریان MultiMedia (استریم موسیقی) را به Uplink می‌برند. پخش صدا با
+     * USAGE_VOICE_COMMUNICATION صدای طرف مقابل را به Downlink/گوشی می‌فرستد و
+     * هرگز وارد مسیر ارسال نمی‌شود. پس هم ترک پخش باید USAGE_MEDIA باشد و هم
+     * نام واقعی کنترل‌ها از خود دستگاه خوانده شود، نه از یک لیست ثابت.
+     */
     private fun enableRootIncallInjection(enable: Boolean) {
         thread(name = "SamenRootMixer") {
             try {
-                val cmds = if (enable) {
-                    arrayOf(
-                        "tinymix 'Incall_Music Audio Mixer MultiMedia1' 1",
-                        "tinymix 'Incall_Music_2 Audio Mixer MultiMedia2' 1",
-                        "tinymix 'Voice Tx Mixer SLIM_0_TX_Voice' 1",
-                        "tinymix 'Speaker Function' 0"
-                    )
+                if (enable) {
+                    val found = discoverIncallRouteControls()
+                    val applied = ArrayList<String>()
+                    for (name in found) if (setMixerValue(name, 1)) applied.add(name)
+                    if (applied.isEmpty()) {
+                        for (name in FALLBACK_INCALL_CONTROLS) if (setMixerValue(name, 1)) applied.add(name)
+                    }
+                    appliedMixerControls = applied
+                    rootAudioInjected = applied.isNotEmpty()
+                    injectionStatus = if (rootAudioInjected)
+                        "تزریق صوت به Uplink فعال (${applied.size} کنترل)"
+                    else "کنترل میکسر Incall روی این گوشی پیدا نشد؛ صدا به Uplink نمی‌رسد"
                 } else {
-                    arrayOf(
-                        "tinymix 'Incall_Music Audio Mixer MultiMedia1' 0",
-                        "tinymix 'Incall_Music_2 Audio Mixer MultiMedia2' 0",
-                        "tinymix 'Voice Tx Mixer SLIM_0_TX_Voice' 0",
-                        "tinymix 'Speaker Function' 1"
-                    )
+                    for (name in appliedMixerControls) setMixerValue(name, 0)
+                    appliedMixerControls = emptyList()
+                    rootAudioInjected = false
+                    injectionStatus = "تزریق Uplink خاموش"
                 }
-                val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmds.joinToString("; ")))
-                proc.waitFor()
-                rootAudioInjected = enable
             } catch (_: Exception) {}
+        }
+    }
+
+    /** نام کنترل‌های میکسری که صدای رسانه را به مسیر ارسال تماس می‌برند. */
+    private fun discoverIncallRouteControls(): List<String> {
+        val listing = try { suExec("tinymix") } catch (_: Exception) { return emptyList() }
+        val names = ArrayList<String>()
+        for (line in listing.lineSequence()) {
+            val quoted = Regex("\"([^\"]{3,60})\"").findAll(line).map { it.groupValues[1] }.toList()
+            val candidates = if (quoted.isNotEmpty()) quoted else
+                line.split(Regex("[\\t|]{1,}|\\s{2,}")).map { it.trim() }.filter { it.length in 3..60 }
+            for (raw in candidates) {
+                val name = raw.trim('"', ' ')
+                val low = name.lowercase()
+                if (low.contains("incall") && (low.contains("music") || low.contains("mixer"))) names.add(name)
+                else if (low.contains("voice") && low.contains("tx") && low.contains("mixer")) names.add(name)
+                else if (low.contains("uplink") && low.contains("mixer")) names.add(name)
+            }
+        }
+        return names.distinct().take(8)
+    }
+
+    private fun setMixerValue(controlName: String, value: Int): Boolean {
+        val safe = controlName.replace("\"", "")
+        return try {
+            val out = suExec("tinymix \"$safe\" $value")
+            val bad = out.contains("error", true) || out.contains("fail", true) || out.contains("not found", true)
+            !bad
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun suExec(command: String): String {
+        val proc = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+        val out = try { proc.inputStream.bufferedReader().readText() } catch (_: Exception) { "" }
+        try { proc.waitFor() } catch (_: Exception) {}
+        return out
+    }
+
+    /** برخی HALها هنگام برقراری تماس کنترل‌های میکسر را ریست می‌کنند؛ دوباره اعمال می‌شود. */
+    private fun startInjectionWatchdog() = thread(name = "SamenInjectWatch") {
+        while (isStreaming) {
+            try { Thread.sleep(2500L) } catch (_: Exception) { break }
+            if (!isStreaming) break
+            if (!isHostMode || !rootAudioInjected) continue
+            val applied = appliedMixerControls
+            for (name in applied) setMixerValue(name, 1)
         }
     }
 
@@ -802,7 +878,7 @@ class CallAudioRouter(
             val bufBytes = (FRAME_BYTES * 6).coerceAtLeast(
                 if (hwMin > 0) minOf(hwMin, FRAME_BYTES * 8) else FRAME_BYTES * 6
             )
-            player = createPlayoutTrack(bufBytes) ?: return
+            player = createPlayoutTrack(bufBytes, hostUplinkMediaMode) ?: return
             if (player.state != AudioTrack.STATE_INITIALIZED) return
 
             try { player.setVolume(1.0f) } catch (_: Exception) {}
@@ -861,11 +937,13 @@ class CallAudioRouter(
         }
     }
 
-    private fun createPlayoutTrack(bufBytes: Int): AudioTrack? {
+    private fun createPlayoutTrack(bufBytes: Int, uplinkInjection: Boolean = false): AudioTrack? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                // روی گوشی اول باید از مسیر Media استفاده شود تا کنترل میکسر Incall_Music
+                // آن را وارد Uplink تماس کند. USAGE_VOICE_COMMUNICATION فقط به Downlink می‌رود.
                 val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(if (uplinkInjection) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
                 val fmt = AudioFormat.Builder()
@@ -890,7 +968,8 @@ class CallAudioRouter(
             } else {
                 @Suppress("DEPRECATION")
                 AudioTrack(
-                    AudioManager.STREAM_VOICE_CALL, SAMPLE_RATE,
+                    if (uplinkInjection) AudioManager.STREAM_MUSIC else AudioManager.STREAM_VOICE_CALL,
+                    SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
                     bufBytes, AudioTrack.MODE_STREAM
                 )

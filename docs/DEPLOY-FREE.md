@@ -14,6 +14,7 @@
    - `npx wrangler secret put DATABASE_URL`
    - `npx wrangler secret put JWT_SECRET`  (long random string)
    - `npx wrangler secret put BOOTSTRAP_SECRET` (long random string)
+   - `npx wrangler secret put SVIX_API_KEY` (optional, for webhooks — see section 6)
 5. (Optional) set vars in `wrangler.toml` (CORS_ORIGIN).
 6. `npx wrangler deploy` → backend URL: `https://samen-pro-api.<subdomain>.workers.dev`
 7. Bootstrap admin (once): 
@@ -36,3 +37,22 @@
 - No bank card is requested at any step.
 EOF
 echo done
+
+## 6. Webhooks (Svix, optional)
+
+License events are sent to your customers' endpoints through Svix
+(`worker/src/webhooks.js`). Svix signs each delivery with the Standard Webhooks
+headers (`svix-id`, `svix-timestamp`, `svix-signature`), retries failed
+deliveries and keeps the delivery log.
+
+1. Create a Svix account (free tier) and copy an API key from the dashboard.
+2. Store it as a Worker secret: `npx wrangler secret put SVIX_API_KEY`.
+   Without this key the Worker sends nothing and the API behaves as before.
+3. For each customer, create an application in Svix with the uid
+   `samen-<customer id>` (the Worker creates it on first event), then add the
+   customer's endpoint URL and its event types.
+4. Event types: `license.created`, `license.renewed`, `license.suspended`,
+   `license.revoked`.
+
+Customers verify a delivery by checking the `svix-signature` header with the
+endpoint's signing secret from Svix (see the Svix "verify webhooks" docs).
