@@ -36,11 +36,11 @@ class RoleOnboardingManager(private val context: Context) {
     }
 
     fun buildOnboardingView(onRoleSelected: (Int) -> Unit): View {
-        val colBg = Color.parseColor("#0B1120")
-        val colCard = Color.parseColor("#162036")
-        val colCyan = Color.parseColor("#38BDF8")
-        val colEmerald = Color.parseColor("#10B981")
-        val colMuted = Color.parseColor("#94A3B8")
+        val colBg = Color.TRANSPARENT
+        val colCard = SamenGlass.CARD
+        val colCyan = SamenGlass.ACCENT
+        val colEmerald = SamenGlass.SUCCESS
+        val colMuted = SamenGlass.TEXT_MUTED
 
         val scroll = ScrollView(context).apply {
             setBackgroundColor(colBg)
@@ -55,11 +55,11 @@ class RoleOnboardingManager(private val context: Context) {
         }
 
         val badge = TextView(context).apply {
-            text = "🛡️ Samen Pro v8.2"
+            text = "Samen Pro 9.0"
             textSize = 13f
             setTextColor(colCyan)
             setTypeface(null, Typeface.BOLD)
-            background = roundedBg(Color.parseColor("#1E293B"), 20)
+            background = SamenGlass.tinted(context, SamenGlass.ACCENT, 20, 0x1C)
             setPadding(dp(16), dp(6), dp(16), dp(6))
         }
 
@@ -163,7 +163,7 @@ class RoleOnboardingManager(private val context: Context) {
             val tvDesc = TextView(context).apply {
                 text = desc
                 textSize = 13f
-                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextColor(SamenGlass.TEXT_MUTED)
                 setPadding(0, dp(10), 0, dp(10))
             }
 
@@ -181,6 +181,7 @@ class RoleOnboardingManager(private val context: Context) {
     }
 
     private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable {
+        if (color == SamenGlass.CARD) return SamenGlass.glass(context, radiusDp)
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radiusDp).toFloat()

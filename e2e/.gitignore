@@ -1,0 +1,5 @@
+# وابستگی‌ها و تنظیمات محلی — توکن Browserless هرگز وارد مخزن نمی‌شود
+node_modules/
+.env
+.env.*
+!.env.example

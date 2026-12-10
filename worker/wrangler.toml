@@ -1,0 +1,8 @@
+name = "samen-pro-api"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+CORS_ORIGIN = "*"
+JWT_EXPIRES = "12h"

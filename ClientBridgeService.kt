@@ -9,6 +9,10 @@ import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -43,7 +47,9 @@ class ClientBridgeService : Service() {
     private var serviceAudioFocusReq: android.media.AudioFocusRequest? = null
     @Volatile private var hasPendingIncomingCall = false
     @Volatile private var pendingIncomingNumber = ""
+    @Volatile private var ringtoneSilencedForCall = false
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var outgoingSmsObserver: ContentObserver? = null
     private var lastObservedOutgoingId: Long = -1L
     private val forwardedOutgoingIds = HashSet<Long>()
@@ -51,6 +57,7 @@ class ClientBridgeService : Service() {
     private var lastForwardedOutTime: Long = 0L
     @Volatile private var loopRunning = false
     @Volatile private var preferIpSwitch = false
+    private var vpnCallback: ConnectivityManager.NetworkCallback? = null
     private val bgDiscovery = DiscoveryManager()
 
     companion object {
@@ -89,6 +96,14 @@ class ClientBridgeService : Service() {
 
         fun stopRingtone() {
             instance?.stopRingtoneInternal()
+        }
+
+        /**
+         * فقط زنگ و لرزش تماس ورودی را خاموش می‌کند. تماس رد نمی‌شود،
+         * میکروفون و صدای مکالمه تغییر نمی‌کنند و تنظیمات صدای گوشی دست‌نخورده می‌ماند.
+         */
+        fun silenceRingtone() {
+            instance?.silenceRingtoneInternal()
         }
 
         fun getTotalUnreadSms(context: Context): Int {
@@ -155,6 +170,7 @@ class ClientBridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
         instance = this
         isRunning = true
         createNotificationChannels()
@@ -165,7 +181,11 @@ class ClientBridgeService : Service() {
         targetBtMac = prefs.getString("bt_mac", "") ?: ""
         startBackgroundHostDiscovery()
         startWifiUpgradeMonitor()
+        startVpnMonitor()
         registerOutgoingSmsInterceptor()
+        ConnectionManager.onLog = { m -> onLog?.invoke("CM: $m") }
+        ConnectionManager.setPingSender { sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString()) }
+        ConnectionManager.setHeartbeatFailedHandler { onLog?.invoke("CM heartbeat failed -> disconnectSocket"); disconnectSocket() }
     }
 
     private fun startBackgroundHostDiscovery() {
@@ -182,10 +202,11 @@ class ClientBridgeService : Service() {
             }
             // اگر الان روی بلوتوث هستیم و وای‌فای/هات‌اسپات گوشی اول پیدا شد، خودکار به وای‌فای سوئیچ کن
             if (autoSwitchEnabled && !userManuallyDisconnected && isConnected && activeTransport == "BT") {
-                preferIpSwitch = true
-                onLog?.invoke("وای‌فای/هات‌اسپات گوشی اول (${host.ip}) پیدا شد ← سوئیچ خودکار به وای‌فای...")
-                stopRingtoneInternal()
-        disconnectSocket()
+                // اتصال فعال نباید قطع شود؛ فقط IP را برای اتصال بعدی ذخیره می‌کنیم.
+                targetHostIp = host.ip
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                    .putString("host_ip", host.ip).apply()
+                onLog?.invoke("وای‌فای/هات‌اسپات گوشی اول (${host.ip}) پیدا شد ← برای اتصال بعدی ذخیره شد (اتصال فعلی حفظ می‌شود)")
             }
         }
     }
@@ -207,9 +228,10 @@ class ClientBridgeService : Service() {
                                     targetHostIp = ip
                                     getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
                                         .putString("host_ip", ip).apply()
-                                    preferIpSwitch = true
-                                    onLog?.invoke("شبکه وای‌فای/هات‌اسپات ($ip) در دسترس شد ← انتقال خودکار از بلوتوث به وای‌فای...")
-                                    disconnectSocket()
+                                    targetHostIp = ip
+                                    getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                                        .putString("host_ip", ip).apply()
+                                    onLog?.invoke("شبکه وای‌فای/هات‌اسپات ($ip) در دسترس شد ← برای اتصال بعدی ذخیره شد (اتصال فعلی حفظ می‌شود)")
                                     break
                                 } catch (_: Exception) {}
                             }
@@ -237,11 +259,16 @@ class ClientBridgeService : Service() {
                 setReferenceCounted(false)
                 acquire()
             }
+            multicastLock = wm.createMulticastLock("iTellBridge::ClientMulticastLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         } catch (_: Exception) {
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        CrashLogger.lastServiceState = "ClientBridgeService running"
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -368,23 +395,43 @@ class ClientBridgeService : Service() {
             clientWriter = PrintWriter(sock.outputStream, true)
             isConnected = true
             activeTransport = "BT"
+            ConnectionManager.onConnected(ConnectionManager.Endpoint(btMac = connectedHostIp.removePrefix("BT:")), ConnectionManager.TransportType.BLUETOOTH)
             connectedHostIp = "BT:$btMac"
 
             updateForegroundNotification("متصل از طریق بلوتوث مستقیم (وای‌فای آزاد)")
             onStateChanged?.invoke(true, "بلوتوث مستقیم")
             onLog?.invoke("اتصال بلوتوث مستقیم به $btMac برقرار شد")
+            bgDiscovery.stopClientDiscovery()
 
             sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_SMS").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
 
             val reader = BufferedReader(InputStreamReader(sock.inputStream))
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                val plain = CryptoHelper.decrypt(line!!, aesKey)
-                val json = JSONObject(plain)
-                handleBackgroundEvent(json)
-                onEventReceived?.invoke(json)
+            while (true) {
+                val line = try {
+                    reader.readLine()
+                } catch (e: java.net.SocketTimeoutException) {
+                    ConnectionManager.onPongReceived()
+                    onLog?.invoke("read timeout (kept alive)")
+                    continue
+                } catch (e: Exception) {
+                    onLog?.invoke("read ended: ${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+                if (line == null) {
+                    onLog?.invoke("socket EOF (remote closed)")
+                    break
+                }
+                try {
+                    val plain = CryptoHelper.decrypt(line, aesKey)
+                    val json = JSONObject(plain)
+                    ConnectionManager.onPongReceived()
+                    handleBackgroundEvent(json)
+                    onEventReceived?.invoke(json)
+                } catch (e: Exception) {
+                    onLog?.invoke("handle error: ${e.javaClass.simpleName}: ${e.message}")
+                }
             }
         } catch (_: Exception) {
             onLog?.invoke("تلاش مجدد برای اتصال بلوتوث مستقیم...")
@@ -393,6 +440,7 @@ class ClientBridgeService : Service() {
             val switchingToWifi = preferIpSwitch
             isConnected = false
             activeTransport = "NONE"
+            ConnectionManager.onDisconnected()
             disconnectSocket()
             if (!userManuallyDisconnected && !switchingToWifi) {
                 updateForegroundNotification("بلوتوث قطع شد • تلاش خودکار برای اتصال مجدد...")
@@ -400,6 +448,9 @@ class ClientBridgeService : Service() {
                 if (wasConnected) {
                     showSimpleAlert(401, "قطع ارتباط بلوتوث", "در حال تلاش خودکار برای اتصال مجدد...", "alert_channel", null)
                 }
+            }
+            if (!userManuallyDisconnected) {
+                startBackgroundHostDiscovery()
             }
         }
     }
@@ -420,22 +471,64 @@ class ClientBridgeService : Service() {
     }
 
     private fun openBoundWifiSocket(ip: String, port: Int, timeoutMs: Int): Socket {
-        val wifiNet = DiscoveryManager.findWifiNetwork(this)
-        val sock = if (wifiNet != null) {
+        // اولویت با شبکهٔ محلی واقعی (بدون VPN). findWifiNetwork در حضور VPN
+        // ممکن است شبکهٔ درست را برنگرداند، بنابراین LocalNetworkGuard استفاده می‌شود.
+        val net = LocalNetworkGuard.pickLocalNetwork(this, ip) ?: DiscoveryManager.findWifiNetwork(this)
+        val sock = if (net != null) {
             try {
-                wifiNet.socketFactory.createSocket()
+                net.socketFactory.createSocket()
             } catch (_: Exception) {
                 Socket().also { s ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                        try { wifiNet.bindSocket(s) } catch (_: Exception) {}
+                        try { net.bindSocket(s) } catch (_: Exception) {}
                     }
                 }
             }
         } else {
             Socket()
         }
+        if (net != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try { net.bindSocket(sock) } catch (_: Exception) {}
+        }
         sock.connect(InetSocketAddress(ip, port), timeoutMs)
         return sock
+    }
+
+    /**
+     * پایش VPN: وقتی VPN روشن/خاموش می‌شود، اتصال محلی بازسازی می‌شود تا صوت
+     * از تونل VPN عبور نکند. اگر وای‌فای/هات‌اسپات در دسترس نباشد، حلقهٔ اتصال
+     * خودکار به بلوتوث سوییچ می‌کند.
+     */
+    private fun startVpnMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
+        if (vpnCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onLog?.invoke("VPN روشن شد ← بازسازی اتصال محلی برای حفظ مکالمه...")
+                    if (!userManuallyDisconnected && isConnected) {
+                        thread(name = "SamenVpnRebind") {
+                            try {
+                                Thread.sleep(700L)
+                                disconnectSocket()
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    onLog?.invoke("VPN خاموش شد ← بررسی دوبارهٔ شبکهٔ محلی...")
+                    if (!userManuallyDisconnected && autoSwitchEnabled) preferIpSwitch = true
+                }
+            }
+            cm.registerNetworkCallback(request, cb)
+            vpnCallback = cb
+        } catch (_: Exception) {
+        }
     }
 
     private fun buildCandidateIps(primaryIp: String): List<String> {
@@ -452,8 +545,9 @@ class ClientBridgeService : Service() {
         var didConnect = false
         try {
             disconnectSocket()
-            val wifiNet = DiscoveryManager.findWifiNetwork(this)
-            if (wifiNet == null && hostIp.isBlank()) return false
+            val localNet = LocalNetworkGuard.pickLocalNetwork(this, hostIp)
+                ?: DiscoveryManager.findWifiNetwork(this)
+            if (localNet == null && hostIp.isBlank()) return false
 
             val candidates = buildCandidateIps(hostIp)
 
@@ -467,7 +561,7 @@ class ClientBridgeService : Service() {
                 } catch (_: Exception) {}
             }
             val socket = connectedSock ?: throw java.io.IOException("Unable to reach host over Wi-Fi/Hotspot")
-            socket.soTimeout = 30000
+            socket.soTimeout = 0
             socket.tcpNoDelay = true
             socket.keepAlive = true
 
@@ -476,6 +570,7 @@ class ClientBridgeService : Service() {
             isConnected = true
             didConnect = true
             activeTransport = "IP"
+            ConnectionManager.onConnected(ConnectionManager.Endpoint(ip = effectiveIp), ConnectionManager.TransportType.WIFI)
             connectedHostIp = effectiveIp
             if (effectiveIp != targetHostIp) {
                 targetHostIp = effectiveIp
@@ -486,18 +581,37 @@ class ClientBridgeService : Service() {
             updateForegroundNotification("متصل روی وای‌فای/هات‌اسپات ($hostIp)")
             onStateChanged?.invoke(true, "وای‌فای ($hostIp)")
             onLog?.invoke("سرویس پایدار به $hostIp متصل شد")
+            bgDiscovery.stopClientDiscovery()
 
             sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_SMS").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
 
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-            var line: String?
-            while (reader.readLine().also { line = it } != null) {
-                val plain = CryptoHelper.decrypt(line!!, aesKey)
-                val json = JSONObject(plain)
-                handleBackgroundEvent(json)
-                onEventReceived?.invoke(json)
+            while (true) {
+                val line = try {
+                    reader.readLine()
+                } catch (e: java.net.SocketTimeoutException) {
+                    ConnectionManager.onPongReceived()
+                    onLog?.invoke("read timeout (kept alive)")
+                    continue
+                } catch (e: Exception) {
+                    onLog?.invoke("read ended: ${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+                if (line == null) {
+                    onLog?.invoke("socket EOF (remote closed)")
+                    break
+                }
+                try {
+                    val plain = CryptoHelper.decrypt(line, aesKey)
+                    val json = JSONObject(plain)
+                    ConnectionManager.onPongReceived()
+                    handleBackgroundEvent(json)
+                    onEventReceived?.invoke(json)
+                } catch (e: Exception) {
+                    onLog?.invoke("handle error: ${e.javaClass.simpleName}: ${e.message}")
+                }
             }
         } catch (e: Exception) {
             onLog?.invoke("تلاش مجدد برای اتصال به $hostIp...")
@@ -505,6 +619,7 @@ class ClientBridgeService : Service() {
             val wasConnected = isConnected
             isConnected = false
             activeTransport = "NONE"
+            ConnectionManager.onDisconnected()
             disconnectSocket()
             if (!userManuallyDisconnected) {
                 val hasBtFallback = autoSwitchEnabled && targetBtMac.isNotBlank()
@@ -521,6 +636,9 @@ class ClientBridgeService : Service() {
                         showSimpleAlert(401, "قطع ارتباط با گوشی اول", "در حال تلاش خودکار برای اتصال مجدد...", "alert_channel", null)
                     }
                 }
+            }
+            if (!userManuallyDisconnected) {
+                startBackgroundHostDiscovery()
             }
         }
         return didConnect
@@ -563,6 +681,7 @@ class ClientBridgeService : Service() {
     }
 
     private fun startRingtoneInternal() {
+        if (ringtoneSilencedForCall) return
         stopRingtoneInternal()
         acquireRingAudioFocus()
         try {
@@ -602,6 +721,12 @@ class ClientBridgeService : Service() {
         }
     }
 
+    private fun silenceRingtoneInternal() {
+        ringtoneSilencedForCall = true
+        stopRingtoneInternal()
+        releaseRingAudioFocusDelayed()
+    }
+
     private fun stopRingtoneInternal() {
         try {
             ringtonePlayer?.stop()
@@ -624,11 +749,16 @@ class ClientBridgeService : Service() {
                 val name = cm.resolveName(number)
                 hasPendingIncomingCall = true
                 pendingIncomingNumber = number
+                ringtoneSilencedForCall = false
                 startRingtoneInternal()
                 wakeScreenAndLaunchInCall(number, name)
             }
+            "HOST_STATUS" -> {
+                ConnectionManager.onPongReceived()
+            }
             "CALL_ACTIVE" -> {
                 hasPendingIncomingCall = false
+                ringtoneSilencedForCall = false
                 stopRingtoneInternal()
             }
             "CALL_ENDED" -> {
@@ -934,9 +1064,18 @@ class ClientBridgeService : Service() {
         isConnected = false
         isRunning = false
         disconnectSocket()
+        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) {}
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
         try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
         try { outgoingSmsObserver?.let { contentResolver.unregisterContentObserver(it) } } catch (_: Exception) {}
-        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
+        try {
+            val cb = vpnCallback
+            if (cb != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Exception) {}
+        vpnCallback = null
         instance = null
         super.onDestroy()
     }

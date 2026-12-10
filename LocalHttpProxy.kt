@@ -18,7 +18,7 @@ class LocalHttpProxy(private val port: Int = 8080) {
             try {
                 serverSocket = ServerSocket().apply {
                     reuseAddress = true
-                    bind(InetSocketAddress(port))
+                    bind(InetSocketAddress(java.net.InetAddress.getByName("0.0.0.0"), port))
                 }
                 while (running) {
                     val clientSocket = serverSocket!!.accept()

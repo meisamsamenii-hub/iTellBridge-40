@@ -17,14 +17,14 @@ import android.widget.TextView
  */
 object SettingsProManager {
 
-    private val colBg = Color.parseColor("#0B1120")
-    private val colCard = Color.parseColor("#162036")
-    private val colBorder = Color.parseColor("#24334F")
-    private val colCyan = Color.parseColor("#38BDF8")
-    private val colEmerald = Color.parseColor("#10B981")
-    private val colAmber = Color.parseColor("#F59E0B")
-    private val colRose = Color.parseColor("#F43F5E")
-    private val colMuted = Color.parseColor("#94A3B8")
+    private val colBg = SamenGlass.BG
+    private val colCard = SamenGlass.CARD
+    private val colBorder = 0x24FFFFFF
+    private val colCyan = SamenGlass.ACCENT
+    private val colEmerald = SamenGlass.SUCCESS
+    private val colAmber = SamenGlass.WARNING
+    private val colRose = SamenGlass.DANGER
+    private val colMuted = SamenGlass.TEXT_MUTED
 
     data class SettingRow(
         val icon: String,
@@ -70,6 +70,7 @@ object SettingsProManager {
         fun dp(v: Int): Int = (v * activity.resources.displayMetrics.density).toInt()
 
         fun rounded(color: Int, radiusDp: Int, strokeColor: Int = Color.TRANSPARENT): GradientDrawable {
+            if (color == colCard) return SamenGlass.glass(activity, radiusDp, 0x1AFFFFFF, 0x08FFFFFF)
             return GradientDrawable().apply {
                 setColor(color)
                 cornerRadius = dp(radiusDp).toFloat()
@@ -88,7 +89,7 @@ object SettingsProManager {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(18), dp(16), dp(18), dp(12))
-            setBackgroundColor(Color.parseColor("#0F172A"))
+            setBackgroundColor(Color.TRANSPARENT)
         }
         val titleBox = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -398,7 +399,7 @@ object SettingsProManager {
             SettingRow(
                 icon = "ℹ️",
                 title = "درباره Samen Pro و وضعیت لایسنس",
-                subtitle = "نسخه ۱۲.۰ تجاری • ارتباط رمزنگاری‌شده AES-256",
+                subtitle = "نسخه ۹.۰ • Midnight Glass • ارتباط محلی امن",
                 onClick = onShowAbout
             )
         )

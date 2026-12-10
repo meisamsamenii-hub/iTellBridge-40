@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SAMEN PRO ADMIN PANEL</title>
+<style>
+  :root { --bg:#0b1020; --card:#141a33; --accent:#00d4ff; --success:#22c55e; --danger:#ef4444; --muted:#94a3b8; --text:#e2e8f0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Tahoma, 'Segoe UI', sans-serif; background:var(--bg); color:var(--text); }
+  .container { max-width:1200px; margin:0 auto; padding:16px; }
+  .card { background:var(--card); border-radius:12px; padding:16px; margin-bottom:16px; box-shadow:0 4px 20px rgba(0,0,0,.3); }
+  h1,h2,h3 { margin:0 0 12px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .stat { flex:1 1 180px; background:#1e2547; padding:14px; border-radius:10px; }
+  .stat .num { font-size:26px; font-weight:bold; color:var(--accent); }
+  .btn { padding:8px 14px; border:none; border-radius:8px; cursor:pointer; font-size:14px; }
+  .btn-primary { background:var(--accent); color:#000; }
+  .btn-danger { background:var(--danger); color:#fff; }
+  .btn-success { background:var(--success); color:#000; }
+  .btn-warn { background:#f59e0b; color:#000; }
+  input, select, textarea { padding:8px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:var(--text); width:100%; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { padding:8px; border-bottom:1px solid #1e293b; text-align:right; }
+  th { color:var(--accent); }
+  .hidden { display:none; }
+  nav { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+  nav button { background:#1e2547; color:var(--text); }
+  nav button.active { background:var(--accent); color:#000; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:10; }
+  .modal .box { background:var(--card); padding:20px; border-radius:12px; width:90%; max-width:500px; max-height:90vh; overflow:auto; }
+  .toast { position:fixed; bottom:16px; left:16px; background:#1e2547; padding:12px 16px; border-radius:8px; z-index:20; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>SAMEN PRO ADMIN PANEL</h1>
+  <div id="loginView" class="card">
+    <h2>ورود مدیر</h2>
+    <div class="row">
+      <input id="lu" placeholder="نام کاربری">
+      <input id="lp" type="password" placeholder="رمز عبور">
+    </div>
+    <button class="btn btn-primary" onclick="login()">ورود</button>
+    <p id="lerr" style="color:var(--danger)"></p>
+  </div>
+
+  <div id="appView" class="hidden">
+    <nav>
+      <button onclick="tab('dashboard')" class="active" id="t-dashboard">داشبورد</button>
+      <button onclick="tab('activations')" id="t-activations">درخواست‌های فعال‌سازی</button>
+      <button onclick="tab('customers')" id="t-customers">مشتریان</button>
+      <button onclick="tab('licenses')" id="t-licenses">مجوزها</button>
+      <button onclick="tab('audit')" id="t-audit">گزارش‌ها</button>
+      <button onclick="logout()">خروج</button>
+    </nav>
+
+    <div id="dashboard" class="tab">
+      <div class="row" id="stats"></div>
+    </div>
+
+    <div id="activations" class="tab hidden">
+      <div class="card">
+        <h2>درخواست‌های فعال‌سازی</h2>
+        <table><thead><tr><th>کد</th><th>دستگاه</th><th>مدل</th><th>اندروید</th><th>نسخه</th><th>تاریخ</th><th>وضعیت</th><th>عملیات</th></tr></thead><tbody id="actRows"></tbody></table>
+      </div>
+    </div>
+
+    <div id="customers" class="tab hidden">
+      <div class="card">
+        <div class="row">
+          <input id="csearch" placeholder="جستجو..." oninput="loadCustomers()">
+          <button class="btn btn-primary" onclick="openCustomerModal()">مشتری جدید</button>
+        </div>
+        <table><thead><tr><th>کد مشتری</th><th>نام</th><th>گوشی</th><th>مجوز</th><th>پایان اشتراک</th><th>عملیات</th></tr></thead><tbody id="custRows"></tbody></table>
+      </div>
+    </div>
+
+    <div id="licenses" class="tab hidden">
+      <div class="card">
+        <table><thead><tr><th>مشتری</th><th>وضعیت</th><th>شروع</th><th>پایان</th><th>دائمی</th><th>نسخه</th><th>عملیات</th></tr></thead><tbody id="licRows"></tbody></table>
+      </div>
+    </div>
+
+    <div id="audit" class="tab hidden">
+      <div class="card">
+        <table><thead><tr><th>زمان</th><th>عملیات</th><th>نوع</th><th>شناسه</th></tr></thead><tbody id="auditRows"></tbody></table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = localStorage.getItem('apiBase') || prompt('آدرس سرور (مثال: https://your-server.com)') || '';
+if (API) localStorage.setItem('apiBase', API);
+let token = localStorage.getItem('token');
+
+function headers() { return token ? { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }; }
+async function api(path, opts={}) {
+  const r = await fetch(API + path, { ...opts, headers: { ...headers(), ...(opts.headers||{}) } });
+  const j = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function toast(m){ const t=document.createElement('div'); t.className='toast'; t.textContent=m; document.body.appendChild(t); setTimeout(()=>t.remove(),3000); }
+
+async function login(){
+  try {
+    const u=document.getElementById('lu').value, p=document.getElementById('lp').value;
+    const j=await api('/api/admin/login',{method:'POST',body:JSON.stringify({username:u,password:p})});
+    token=j.token; localStorage.setItem('token',token);
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('appView').classList.remove('hidden');
+    loadAll();
+  } catch(e){ document.getElementById('lerr').textContent=e.message; }
+}
+function logout(){ localStorage.removeItem('token'); location.reload(); }
+
+function tab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.add('hidden'));
+  document.getElementById(name).classList.remove('hidden');
+  document.querySelectorAll('nav button').forEach(b=>b.classList.remove('active'));
+  document.getElementById('t-'+name).classList.add('active');
+  if(name==='dashboard') loadDashboard();
+  if(name==='activations') loadActivations();
+  if(name==='customers') loadCustomers();
+  if(name==='licenses') loadLicenses();
+  if(name==='audit') loadAudit();
+}
+
+async function loadAll(){ tab('dashboard'); }
+
+async function loadDashboard(){
+  const j=await api('/api/admin/dashboard');
+  const s=j.stats;
+  const items=[['کل مشتریان',s.totalCustomers],['فعال',s.activeCustomers],['در انتظار تأیید',s.pendingRequests],['منقضی‌شده',s.expiredSubscriptions],['نزدیک انقضا',s.expiringSoon],['تعلیق‌شده',s.suspended],['لغوشده',s.revoked],['گوشی اول',s.primaryDevices],['گوشی دوم',s.secondaryDevices]];
+  document.getElementById('stats').innerHTML=items.map(([k,v])=>`<div class="stat"><div>${k}</div><div class="num">${v}</div></div>`).join('');
+}
+
+async function loadActivations(){
+  const j=await api('/api/activation/all');
+  const rows=j.requests.map(r=>`<tr>
+    <td>${r.request_code}</td><td>${r.device_uid}</td><td>${r.model||''}</td><td>${r.android_version||''}</td><td>${r.app_version||''}</td>
+    <td>${new Date(r.created_at).toLocaleString('fa-IR')}</td><td>${r.status}</td>
+    <td>${r.status==='pending'?`<button class="btn btn-success" onclick="approveAct('${r.id}')">تأیید</button> <button class="btn btn-danger" onclick="rejectAct('${r.id}')">رد</button>`:''}</td>
+  </tr>`).join('');
+  document.getElementById('actRows').innerHTML=rows;
+}
+
+async function approveAct(id){
+  const months=prompt('مدت اشتراک (ماه): 1,3,6,12 یا 0 برای دائمی','1');
+  const isPermanent = months==='0';
+  const m = isPermanent?0:parseInt(months);
+  const name=prompt('نام مشتری (اختیاری)','');
+  const phone=prompt('شماره تماس (اختیاری)','');
+  await api('/api/activation/'+id+'/approve',{method:'POST',body:JSON.stringify({subscriptionMonths:m,isPermanent,customerName:name,customerPhone:phone,startsNow:true})});
+  toast('تأیید شد'); loadActivations();
+}
+
+async function rejectAct(id){
+  const reason=prompt('علت رد','');
+  await api('/api/activation/'+id+'/reject',{method:'POST',body:JSON.stringify({reason})});
+  toast('رد شد'); loadActivations();
+}
+
+async function loadCustomers(){
+  const q=document.getElementById('csearch').value;
+  const j=await api('/api/customer/?q='+encodeURIComponent(q));
+  const rows=j.customers.map(c=>`<tr>
+    <td>${c.customer_code}</td><td>${c.name||''}</td><td>${c.phone||''}</td><td>${c.license_status||''}</td>
+    <td>${c.ends_at?new Date(c.ends_at).toLocaleDateString('fa-IR'):(c.is_permanent?'دائمی':'-')}</td>
+    <td>
+      <button class="btn" onclick="viewCustomer('${c.id}')">جزئیات</button>
+      <button class="btn btn-danger" onclick="deleteCustomer('${c.id}')">حذف</button>
+    </td>
+  </tr>`).join('');
+  document.getElementById('custRows').innerHTML=rows;
+}
+
+function openCustomerModal(){ toast('از بخش تأیید فعال‌سازی مشتری ایجاد می‌شود'); }
+
+async function viewCustomer(id){
+  const j=await api('/api/customer/'+id);
+  alert(JSON.stringify(j.customer,null,2));
+}
+
+async function deleteCustomer(id){
+  if(!confirm('حذف مشتری؟')) return;
+  await api('/api/customer/'+id,{method:'DELETE'});
+  toast('حذف شد'); loadCustomers();
+}
+
+async function loadLicenses(){
+  const j=await api('/api/license/list');
+  const rows=j.licenses.map(l=>`<tr>
+    <td>${l.customer_code||l.customer_id} ${l.name||''}</td><td>${l.status}</td>
+    <td>${l.starts_at?new Date(l.starts_at).toLocaleDateString('fa-IR'):'-'}</td>
+    <td>${l.ends_at?new Date(l.ends_at).toLocaleDateString('fa-IR'):(l.is_permanent?'دائمی':'-')}</td>
+    <td>${l.is_permanent?'بله':'خیر'}</td><td>${l.license_version}</td>
+    <td>
+      <button class="btn btn-warn" onclick="suspendLic('${l.id}')">تعلیق</button>
+      <button class="btn btn-danger" onclick="revokeLic('${l.id}')">لغو</button>
+      <button class="btn btn-success" onclick="reactivateLic('${l.id}')">فعال‌سازی مجدد</button>
+      <button class="btn" onclick="renewLic('${l.id}')">تمدید</button>
+    </td>
+  </tr>`).join('');
+  document.getElementById('licRows').innerHTML=rows;
+}
+
+async function suspendLic(id){ const r=prompt('علت تعلیق',''); await api('/api/license/'+id+'/suspend',{method:'POST',body:JSON.stringify({reason:r})}); toast('تعلیق شد'); loadLicenses(); }
+async function revokeLic(id){ const r=prompt('علت لغو',''); await api('/api/license/'+id+'/revoke',{method:'POST',body:JSON.stringify({reason:r})}); toast('لغو شد'); loadLicenses(); }
+async function reactivateLic(id){ await api('/api/license/'+id+'/reactivate',{method:'POST',body:JSON.stringify({})}); toast('فعال شد'); loadLicenses(); }
+async function renewLic(id){
+  const months=prompt('تمدید چند ماه؟ (0=دائمی)','1');
+  const isPermanent = months==='0';
+  await api('/api/license/'+id+'/renew',{method:'POST',body:JSON.stringify({months:isPermanent?0:parseInt(months),isPermanent,fromExpiry:true})});
+  toast('تمدید شد'); loadLicenses();
+}
+
+async function loadAudit(){
+  const j=await api('/api/admin/audit');
+  const rows=j.logs.map(l=>`<tr><td>${new Date(l.created_at).toLocaleString('fa-IR')}</td><td>${l.action}</td><td>${l.target_type||''}</td><td>${l.target_id||''}</td></tr>`).join('');
+  document.getElementById('auditRows').innerHTML=rows;
+}
+
+if(token){ document.getElementById('loginView').classList.add('hidden'); document.getElementById('appView').classList.remove('hidden'); loadAll(); }
+</script>
+</body>
+</html>

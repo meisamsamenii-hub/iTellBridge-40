@@ -1,0 +1,22 @@
+# Build outputs — APK فقط به‌عنوان Release Asset منتشر می‌شود
+dist/
+app/build/
+build/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Gradle / IDE
+.gradle/
+local.properties
+.idea/
+*.iml
+captures/
+
+# سیستم
+.DS_Store
+
+# Node
+backend/node_modules/
+node_modules/

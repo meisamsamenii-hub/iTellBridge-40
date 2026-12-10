@@ -19,7 +19,7 @@ class DiscoveryManager {
         const val DISCOVERY_PORT = 8889
 
         fun findWifiNetwork(context: Context): Network? {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null
             return try {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
                 @Suppress("DEPRECATION")
@@ -92,7 +92,7 @@ class DiscoveryManager {
                 val sock = DatagramSocket(null).apply {
                     reuseAddress = true
                     broadcast = true
-                    bind(InetSocketAddress(DISCOVERY_PORT))
+                    bind(InetSocketAddress(java.net.InetAddress.getByName("0.0.0.0"), DISCOVERY_PORT))
                 }
                 if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
                     try {

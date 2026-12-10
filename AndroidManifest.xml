@@ -43,7 +43,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="Samen Pro"
@@ -54,6 +54,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize">
@@ -76,11 +77,13 @@
         <service
             android:name=".HostBridgeService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync|microphone" />
 
         <service
             android:name=".ClientBridgeService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="dataSync|microphone" />
 
         <service
@@ -159,6 +162,21 @@
         <receiver
             android:name=".OtpCopyReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".CallWaitingActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".BulkSmsReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter>
+                <action android:name="com.bridge.itell.action.BULK_SMS_SENT" />
+                <action android:name="com.bridge.itell.action.BULK_SMS_DELIVERED" />
+                <action android:name="com.bridge.itell.action.BULK_SMS_SCHEDULED" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".BootReceiver"

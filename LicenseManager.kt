@@ -1,26 +1,31 @@
 package com.bridge.itell
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
-import kotlin.concurrent.thread
+import java.util.UUID
 
 class LicenseManager(private val context: Context) {
 
     companion object {
-        const val LICENSE_JSON_URL = "https://raw.githubusercontent.com/meisamsamenii-hub/iTellBridge-40/main/licenses.json"
-        private const val SECRET_SALT = "ITB_PRO_SAMENI_2026_SECRET_KEY_9941"
+        // Default backend URL. Override at runtime via setBackendUrl().
+        const val DEFAULT_BACKEND_URL = "https://samen-pro-api.workers.dev"
+        private const val PREFS = "samen_license_v10"
     }
 
-    private val prefs = context.getSharedPreferences("itell_license_v4", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    @SuppressLint("HardwareIds")
+    fun getBackendUrl(): String = prefs.getString("backend_url", DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL
+    fun setBackendUrl(url: String) = prefs.edit().putString("backend_url", url.trimEnd('/')).apply()
+
     fun getDeviceId(): String {
         val rawId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "UNKNOWN"
         val fingerprint = "$rawId|${Build.BRAND}|${Build.MODEL}"
@@ -29,131 +34,194 @@ class LicenseManager(private val context: Context) {
     }
 
     fun getDeviceModel(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
+    fun getAndroidVersion(): String = Build.VERSION.RELEASE ?: ""
+    fun getAppVersion(): String = "10.0.0"
 
-    fun isActivated(): Boolean {
-        val savedId = prefs.getString("activated_device_id", "") ?: ""
-        val savedSig = prefs.getString("activated_sig", "") ?: ""
-        val myId = getDeviceId()
-        return savedId == myId && savedSig == computeOfflineKey(myId)
+    fun getInstallationId(): String {
+        var v = prefs.getString("installation_id", null)
+        if (v.isNullOrBlank()) { v = UUID.randomUUID().toString(); prefs.edit().putString("installation_id", v).apply() }
+        return v
     }
 
-    fun computeOfflineKey(deviceId: String): String {
-        val hash = sha256Hex("${deviceId.trim().uppercase(Locale.US)}|$SECRET_SALT").uppercase(Locale.US)
-        return "${hash.substring(0, 5)}-${hash.substring(5, 10)}"
-    }
+    fun isActivated(): Boolean = prefs.getBoolean("activated", false) && !prefs.getBoolean("revoked", false) && !prefs.getString("device_token", null).isNullOrBlank()
 
-    fun activateWithOfflineKey(inputKey: String): Boolean {
-        val myId = getDeviceId()
-        val expected = computeOfflineKey(myId)
-        val cleanInput = inputKey.trim().uppercase(Locale.US)
-        if (cleanInput == expected) {
-            saveActivation(myId, expected)
-            return true
-        }
-        return false
-    }
-
-    private fun saveActivation(deviceId: String, sig: String) {
-        prefs.edit()
-            .putString("activated_device_id", deviceId)
-            .putString("activated_sig", sig)
-            .apply()
-    }
+    fun getLicenseVersion(): Int = prefs.getInt("license_version", 0)
+    fun getActivationToken(): String? = prefs.getString("activation_code", null)
+    fun getDeviceToken(): String? = prefs.getString("device_token", null)
 
     fun revokeLocalActivation() {
-        prefs.edit().clear().apply()
+        prefs.edit().putBoolean("activated", false).putBoolean("revoked", true).apply()
     }
 
-    fun verifyRemoteRevocation(onRevoked: (String) -> Unit) = thread {
-        val myId = getDeviceId()
-        try {
-            val url = URL("$LICENSE_JSON_URL?t=${System.currentTimeMillis()}")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 7000
-                requestMethod = "GET"
-                setRequestProperty("Cache-Control", "no-cache")
+    // Primary: create activation request and return code via callback
+    fun createActivationRequest(callback: (code: String?, error: String?) -> Unit) {
+        Thread {
+            try {
+                val body = JSONObject()
+                body.put("installationId", getInstallationId())
+                body.put("deviceUid", getDeviceId())
+                body.put("model", getDeviceModel())
+                body.put("androidVersion", getAndroidVersion())
+                body.put("appVersion", getAppVersion())
+                val res = post("/api/activation/request", body.toString(), null)
+                val code = res.optJSONObject("request")?.optString("request_code")
+                if (!code.isNullOrBlank()) {
+                    prefs.edit().putString("activation_code", code).apply()
+                    callback(code, null)
+                } else callback(null, "no code")
+            } catch (e: Exception) {
+                callback(null, e.message)
             }
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return@thread
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-
-            val json = JSONObject(body)
-            val revokedArr = json.optJSONArray("revoked")
-            if (revokedArr != null) {
-                for (i in 0 until revokedArr.length()) {
-                    if (revokedArr.optString(i).equals(myId, ignoreCase = true)) {
-                        revokeLocalActivation()
-                        onRevoked("دسترسی این دستگاه توسط مدیر غیرفعال شده است.")
-                        return@thread
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
+        }.start()
     }
 
-    fun checkOnlineApproval(onResult: (approved: Boolean, message: String) -> Unit) = thread {
-        val myId = getDeviceId()
-        try {
-            val url = URL("$LICENSE_JSON_URL?t=${System.currentTimeMillis()}")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                requestMethod = "GET"
-                setRequestProperty("Cache-Control", "no-cache")
-            }
-            val code = conn.responseCode
-            if (code != 200) {
-                onResult(false, "خطا در ارتباط با سرور تایید (کد $code). اتصال اینترنت را بررسی کنید.")
-                return@thread
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-
-            val json = JSONObject(body)
-            val revokedArr = json.optJSONArray("revoked")
-            if (revokedArr != null) {
-                for (i in 0 until revokedArr.length()) {
-                    if (revokedArr.optString(i).equals(myId, ignoreCase = true)) {
-                        revokeLocalActivation()
-                        onResult(false, "دسترسی این دستگاه توسط مدیر غیرفعال شده است.")
-                        return@thread
+    // Primary: poll activation status
+    fun checkOnlineApproval(callback: (approved: Boolean, message: String) -> Unit) {
+        Thread {
+            try {
+                val code = prefs.getString("activation_code", null)
+                if (code.isNullOrBlank()) {
+                    createActivationRequest { c, err ->
+                        if (c != null) callback(false, "کد فعال‌سازی: $c")
+                        else callback(false, err ?: "خطا")
                     }
+                    return@Thread
                 }
-            }
-
-            val approvedArr = json.optJSONArray("approved")
-            var isApproved = false
-            if (approvedArr != null) {
-                for (i in 0 until approvedArr.length()) {
-                    if (approvedArr.optString(i).equals(myId, ignoreCase = true)) {
-                        isApproved = true
-                        break
-                    }
+                val res = get("/api/activation/status/$code", null)
+                val status = res.optJSONObject("request")?.optString("status") ?: ""
+                if (status == "approved") {
+                    // issue device token
+                    val devBody = JSONObject()
+                    devBody.put("deviceUid", getDeviceId())
+                    devBody.put("installationId", getInstallationId())
+                    val tokRes = post("/api/license/token", devBody.toString(), null)
+                    val token = tokRes.optString("token")
+                    if (!token.isNullOrBlank()) {
+                        val lic = tokRes.optJSONObject("license")
+                        prefs.edit()
+                            .putString("device_token", token)
+                            .putBoolean("activated", true)
+                            .putBoolean("revoked", false)
+                            .putInt("license_version", lic?.optInt("license_version") ?: 1)
+                            .apply()
+                        callback(true, "فعال‌سازی با موفقیت انجام شد")
+                    } else callback(false, "توکن دریافت نشد")
+                } else if (status == "rejected") {
+                    callback(false, "درخواست رد شد")
+                } else {
+                    callback(false, "در انتظار تأیید مدیر. کد: $code")
                 }
+            } catch (e: Exception) {
+                callback(false, e.message ?: "خطا در ارتباط")
             }
+        }.start()
+    }
 
-            if (isApproved) {
-                saveActivation(myId, computeOfflineKey(myId))
-                onResult(true, "دستگاه شما با موفقیت تایید و فعال شد!")
-            } else {
-                onResult(false, "شناسه دستگاه شما ($myId) هنوز توسط مدیر تایید نشده است.")
+    // Remote revocation check
+    fun verifyRemoteRevocation(onRevoked: (String) -> Unit) {
+        Thread {
+            try {
+                val token = prefs.getString("device_token", null) ?: return@Thread
+                val res = get("/api/license/status", token)
+                val status = res.optString("status", "")
+                val lv = res.optInt("licenseVersion", 0)
+                val storedLv = prefs.getInt("license_version", 0)
+                // tampering check: local version cannot exceed server version
+                val tampered = storedLv > 0 && lv > 0 && storedLv > lv
+                val revoked = res.optBoolean("revoked", false) || status in listOf("REVOKED","SUSPENDED","EXPIRED") || tampered
+                if (revoked) {
+                    prefs.edit().putBoolean("revoked", true).putBoolean("activated", false).remove("device_token").apply()
+                    val msg = if (tampered) "دستکاری مجوز شناسایی شد. دسترسی غیرفعال شد." else res.optString("message").ifBlank { "دسترسی Samen Pro برای این دستگاه توسط مدیر غیرفعال شده است. برای فعال‌سازی مجدد با پشتیبانی تماس بگیرید." }
+                    onRevoked(msg)
+                } else {
+                    if (lv > 0) prefs.edit().putInt("license_version", lv).apply()
+                }
+            } catch (e: Exception) {
+                // offline: do nothing
             }
-        } catch (e: Exception) {
-            onResult(false, "عدم دسترسی به اینترنت یا سرور تایید. می‌توانید از کد فعال‌سازی آفلاین استفاده کنید.")
-        }
+        }.start()
+    }
+
+    // Secondary: create pairing token (primary calls this)
+    fun createPairingToken(callback: (token: String?, error: String?) -> Unit) {
+        Thread {
+            try {
+                val token = prefs.getString("device_token", null) ?: return@Thread callback(null, "not activated")
+                val res = post("/api/device/pairing/create", "{}", token)
+                val pt = res.optString("pairingToken")
+                if (!pt.isNullOrBlank()) callback(pt, null) else callback(null, "no token")
+            } catch (e: Exception) { callback(null, e.message) }
+        }.start()
+    }
+
+    // Secondary: register using pairing token
+    fun registerSecondary(pairingToken: String, callback: (success: Boolean, message: String) -> Unit) {
+        Thread {
+            try {
+                val body = JSONObject()
+                body.put("pairingToken", pairingToken)
+                body.put("deviceUid", getDeviceId())
+                body.put("installationId", getInstallationId())
+                body.put("model", getDeviceModel())
+                body.put("androidVersion", getAndroidVersion())
+                body.put("appVersion", getAppVersion())
+                val res = post("/api/device/register-secondary", body.toString(), null)
+                val token = res.optString("token")
+                if (!token.isNullOrBlank()) {
+                    val lic = res.optJSONObject("license")
+                    prefs.edit()
+                        .putString("device_token", token)
+                        .putBoolean("activated", true)
+                        .putBoolean("revoked", false)
+                        .putInt("license_version", lic?.optInt("license_version") ?: 1)
+                        .apply()
+                    callback(true, "گوشی دوم فعال شد")
+                } else callback(false, "فعال‌سازی ناموفق")
+            } catch (e: Exception) { callback(false, e.message ?: "خطا") }
+        }.start()
+    }
+
+    // Deprecated stubs kept for compatibility
+    fun computeOfflineKey(deviceId: String): String = ""
+    fun activateWithOfflineKey(inputKey: String): Boolean = false
+
+    private fun get(path: String, token: String?): JSONObject {
+        val url = URL(getBackendUrl() + path)
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        if (!token.isNullOrBlank()) conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty("Accept", "application/json")
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = BufferedReader(InputStreamReader(stream)).readText()
+        if (code !in 200..299) throw RuntimeException("HTTP $code: $text")
+        return JSONObject(text)
+    }
+
+    private fun post(path: String, body: String, token: String?): JSONObject {
+        val url = URL(getBackendUrl() + path)
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Accept", "application/json")
+        if (!token.isNullOrBlank()) conn.setRequestProperty("Authorization", "Bearer $token")
+        OutputStreamWriter(conn.outputStream).use { it.write(body) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = BufferedReader(InputStreamReader(stream)).readText()
+        if (code !in 200..299) throw RuntimeException("HTTP $code: $text")
+        return JSONObject(text)
     }
 
     private fun sha256Hex(input: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(bytes.size * 2)
-        for (b in bytes) {
-            sb.append(String.format(Locale.US, "%02x", b))
-        }
+        for (b in bytes) sb.append(String.format(Locale.US, "%02x", b))
         return sb.toString()
     }
 }

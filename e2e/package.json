@@ -1,0 +1,16 @@
+{
+  "name": "samen-pro-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "تست‌های مرورگری Samen Pro روی مرورگرهای مدیریت‌شده Browserless",
+  "type": "module",
+  "scripts": {
+    "test": "node --env-file-if-exists=.env --test tests/*.test.js"
+  },
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  },
+  "engines": {
+    "node": ">=22.9"
+  }
+}

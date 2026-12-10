@@ -18,6 +18,7 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -35,18 +36,18 @@ data class CallLogItem(val number: String, val name: String, val type: Int, val 
 
 class MainActivity : AppCompatActivity() {
 
-    // پالت رنگی مدرن (Deep Slate & Neon Cyan/Emerald)
-    private val colBg = Color.parseColor("#090E1A")
-    private val colSurface = Color.parseColor("#111827")
-    private val colCard = Color.parseColor("#1E293B")
-    private val colCardLight = Color.parseColor("#273549")
-    private val colAccent = Color.parseColor("#38BDF8")
-    private val colGreen = Color.parseColor("#10B981")
-    private val colRed = Color.parseColor("#EF4444")
-    private val colAmber = Color.parseColor("#F59E0B")
+    // پالت رنگی Samen Pro 9.0 — Midnight Glass (سرمه‌ای / مشکی / آبی)
+    private val colBg = SamenGlass.BG
+    private val colSurface = SamenGlass.SURFACE
+    private val colCard = SamenGlass.CARD
+    private val colCardLight = SamenGlass.CARD_HIGH
+    private val colAccent = SamenGlass.ACCENT
+    private val colGreen = SamenGlass.SUCCESS
+    private val colRed = SamenGlass.DANGER
+    private val colAmber = SamenGlass.WARNING
     private val colPurple = Color.parseColor("#8B5CF6")
-    private val colText = Color.parseColor("#F8FAFC")
-    private val colSubText = Color.parseColor("#94A3B8")
+    private val colText = SamenGlass.TEXT
+    private val colSubText = SamenGlass.TEXT_MUTED
 
     private lateinit var contactsManager: ContactsManager
     private lateinit var licenseManager: LicenseManager
@@ -83,6 +84,22 @@ class MainActivity : AppCompatActivity() {
     private var isSpeakerOn = false
     private var isMicMuted = false
 
+    // نشست تماس فعال (مستقل از رابط کاربری)
+    private var callSessionActive = false
+    private var callSessionIncoming = false
+    private var callSessionNumber = ""
+    private var callSessionName = ""
+    private var incomingRingSilenced = false
+    private var callOverlayMinimized = false
+
+    // نوار تماس فعال (Persistent Active Call Bar)
+    private lateinit var activeCallBar: LinearLayout
+    private lateinit var callBarName: TextView
+    private lateinit var callBarNumber: TextView
+    private lateinit var callBarDuration: TextView
+    private lateinit var callBarMute: TextView
+    private lateinit var callBarSpeaker: TextView
+
     // ویوهای سراسری
     private lateinit var rootFrame: FrameLayout
     private lateinit var statusBadge: TextView
@@ -103,6 +120,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnInCallBluetooth: TextView
     private lateinit var inCallQualityTv: TextView
     private lateinit var inCallDuplexTv: TextView
+    private lateinit var inCallWaitingPanel: LinearLayout
+    private lateinit var inCallWaitingName: TextView
+    private lateinit var inCallWaitingNumber: TextView
+    private lateinit var inCallWaitingActive: TextView
     private var selectedAudioRoute: Int = CallAudioRouter.ROUTE_EARPIECE
 
     // تب‌ها
@@ -124,6 +145,7 @@ class MainActivity : AppCompatActivity() {
             val min = elapsedSec / 60
             val sec = elapsedSec % 60
             inCallStatus.text = String.format(Locale.US, "در حال مکالمه • %02d:%02d", min, sec)
+            refreshCallBar()
             uiHandler.postDelayed(this, 1000)
         }
     }
@@ -133,8 +155,16 @@ class MainActivity : AppCompatActivity() {
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
-                val msg = "${throwable.javaClass.simpleName}: ${throwable.message} (${throwable.stackTrace.firstOrNull()})"
-                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putString("last_crash", msg).apply()
+                val sb = StringBuilder()
+                sb.append(throwable.javaClass.name).append(": ").append(throwable.message).append('\n')
+                for (el in throwable.stackTrace.take(40)) sb.append("    at ").append(el).append('\n')
+                var cause = throwable.cause
+                while (cause != null) {
+                    sb.append("Caused by: ").append(cause.javaClass.name).append(": ").append(cause.message).append('\n')
+                    for (el in cause.stackTrace.take(20)) sb.append("    at ").append(el).append('\n')
+                    cause = cause.cause
+                }
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putString("last_crash", sb.toString().take(3900)).apply()
             } catch (_: Exception) {}
             prevHandler?.uncaughtException(thread, throwable)
         }
@@ -149,19 +179,23 @@ class MainActivity : AppCompatActivity() {
         bluetoothHeadsetMode = !getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("direct_wifi_voice_v96", true)
         selectedSimSlot = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("selected_sim_slot", -1)
 
+        SamenGlass.tuneWindow(this)
         rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(colBg)
+            if (ThemeManager.isDark(this@MainActivity)) {
+                setBackground(SamenGlass.backdrop(this@MainActivity))
+            } else {
+                setBackgroundColor(ThemeManager.Light.BG)
+            }
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
 
         // اگر لایسنس فعال است ولی هنوز نقش گوشی انتخاب نشده، ویزارد انتخاب نقش نمایش داده شود
         val savedRole = roleManager.getSavedRole()
-        if (licenseManager.isActivated() && savedRole == RoleOnboardingManager.ROLE_UNSET) {
+        if (savedRole == RoleOnboardingManager.ROLE_UNSET) {
             val obView = roleManager.buildOnboardingView { recreate() }
             rootFrame.addView(obView)
             setContentView(rootFrame)
             CommercialThemeEngine.applyFontRecursively(this, rootFrame)
-            checkRemoteRevocationNow(force = true)
             return
         }
 
@@ -188,7 +222,7 @@ class MainActivity : AppCompatActivity() {
         tabCalls = buildCallsTabV6()
         tabSms = buildSmsTabV6()
         tabContacts = buildContactsTab()
-        tabLogs = buildLogsTab()
+        tabLogs = buildMoreTabV9()
 
         contentContainer.addView(tabDashboard)
         contentContainer.addView(tabCalls)
@@ -196,19 +230,21 @@ class MainActivity : AppCompatActivity() {
         contentContainer.addView(tabContacts)
         contentContainer.addView(tabLogs)
         mainLayout.addView(contentContainer)
+
+        // نوار تماس فعال بین محتوا و ناوبری پایین قرار می‌گیرد تا دکمه‌ها را نپوشاند.
+        activeCallBar = buildActiveCallBar()
+        activeCallBar.visibility = View.GONE
+        mainLayout.addView(activeCallBar)
         mainLayout.addView(buildBottomNav())
 
         rootFrame.addView(mainLayout)
 
-        inCallOverlay = buildInCallOverlay()
+        // صفحه تماس داخل ناحیه محتوا قرار می‌گیرد تا هدر و ناوبری همیشه در دسترس بمانند.
+        inCallOverlay = buildInCallOverlayV9()
         inCallOverlay.visibility = View.GONE
-        rootFrame.addView(inCallOverlay)
+        contentContainer.addView(inCallOverlay)
 
-        if (!licenseManager.isActivated()) {
-            showLicenseLockScreen(null)
-        } else {
-            checkRemoteRevocationNow(force = true)
-        }
+        // فعال‌سازی لایسنس حذف شد؛ برنامه بدون محدودیت اجرا می‌شود.
 
         setContentView(rootFrame)
         CommercialThemeEngine.applyFontRecursively(this, rootFrame)
@@ -217,6 +253,11 @@ class MainActivity : AppCompatActivity() {
 
         HostBridgeService.onHostLog = { msg -> appendLog(msg) }
         bindClientServiceCallbacks()
+        // گوشی میزبان: سرویس را همیشه فعال نگه دار تا بعد از تماس/کرش دوباره راه‌اندازی شود.
+        if (deviceRole == RoleOnboardingManager.ROLE_HOST) {
+            val intent = Intent(this, HostBridgeService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        }
         startAutoDiscovery()
         if (deviceRole == RoleOnboardingManager.ROLE_CLIENT && !ClientBridgeService.isRunning) {
             val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
@@ -233,6 +274,10 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (callSessionActive && !callOverlayMinimized && ::inCallOverlay.isInitialized && inCallOverlay.visibility == View.VISIBLE) {
+            minimizeCallScreen()
+            return
+        }
         if (activeTab == 2 && ::smsUiManager.isInitialized && smsUiManager.handleBackPress()) {
             return
         }
@@ -265,6 +310,31 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingCallIntent(intent)
+    }
+
+    /**
+     * دکمه فیزیکی کاهش صدا فقط در حالت «تماس ورودی در حال زنگ» مصرف می‌شود.
+     * در مکالمه فعال مصرف نمی‌شود تا کنترل صدای مکالمه خراب نشود.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && callSessionActive && callSessionIncoming) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !incomingRingSilenced) {
+                silenceIncomingRingtone()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun silenceIncomingRingtone() {
+        incomingRingSilenced = true
+        ClientBridgeService.silenceRingtone()
+        if (::inCallStatus.isInitialized) {
+            inCallStatus.text = "🔕 زنگ قطع شد — تماس در انتظار پاسخ"
+            inCallStatus.setTextColor(colAmber)
+        }
+        Toast.makeText(this, "زنگ تماس قطع شد (تماس رد نشد)", Toast.LENGTH_SHORT).show()
+        refreshCallBar()
     }
 
     private fun handleIncomingCallIntent(intent: Intent?) {
@@ -305,9 +375,10 @@ class MainActivity : AppCompatActivity() {
             connectedHostIp = if (connected) ip else connectedHostIp
             runOnUiThread {
                 if (connected) {
-                    updateBadge("● متصل", colGreen)
+                    val label = currentTransportLabel()
+                    updateBadge("● متصل • $label", colGreen)
                     if (::dashboardPro.isInitialized) {
-                        dashboardPro.updateConnectionState(true, "متصل", "ارتباط امن با گوشی اول برقرار است ($ip)")
+                        dashboardPro.updateConnectionState(true, label, "ارتباط امن با گوشی اول برقرار است ($ip) • $label")
                         dashboardPro.showSelfHealingAlert(null)
                     }
                 } else if (!ClientBridgeService.userManuallyDisconnected) {
@@ -334,24 +405,28 @@ class MainActivity : AppCompatActivity() {
         if (::smsUiManager.isInitialized) smsUiManager.refreshThreads()
         isConnected = ClientBridgeService.isConnected
         connectedHostIp = ClientBridgeService.connectedHostIp
-        if (deviceRole == RoleOnboardingManager.ROLE_HOST && HostBridgeService.isRunning) {
-            updateBadge("● میزبان فعال", colGreen)
-            dashboardPro.updateConnectionState(
-                true,
-                "گوشی اول فعال",
-                "IP محلی: ${HostBridgeService.getLocalIpAddress()} • آماده اتصال گوشی دوم"
-            )
+        if (deviceRole == RoleOnboardingManager.ROLE_HOST) {
+            val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            if (!HostBridgeService.isRunning && prefs.getBoolean("was_host_running", true)) {
+                val intent = Intent(this, HostBridgeService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+            }
+            if (HostBridgeService.isRunning) {
+                updateBadge("● میزبان فعال", colGreen)
+                dashboardPro.updateConnectionState(
+                    true,
+                    "گوشی اول فعال",
+                    "IP محلی: ${HostBridgeService.getLocalIpAddress()} • آماده اتصال گوشی دوم"
+                )
+            }
         } else if (isConnected) {
-            updateBadge("● متصل", colGreen)
+            updateBadge("● متصل • ${currentTransportLabel()}", colGreen)
             sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
             sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
             if (contactsManager.getContacts().isEmpty()) {
                 sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
             }
-        }
-        if (licenseManager.isActivated()) {
-            checkRemoteRevocationNow(force = false)
         }
     }
 
@@ -379,8 +454,8 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(colSurface)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(20), dp(14), dp(20), dp(10))
         }
 
         val titleCol = LinearLayout(this).apply {
@@ -389,23 +464,25 @@ class MainActivity : AppCompatActivity() {
         }
         titleCol.addView(TextView(this).apply {
             text = "Samen Pro"
-            textSize = 18f
+            textSize = 20f
             setTextColor(colText)
-            setTypeface(null, Typeface.BOLD)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            letterSpacing = 0.01f
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "گوشی اول • سیم‌کارت" else "گوشی دوم • اصلی"
-            textSize = 11f
-            setTextColor(colSubText)
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "میزبان سیم‌کارت" else "پل ارتباطی دو گوشی"
+            textSize = 10.5f
+            setTextColor(SamenGlass.TEXT_DIM)
+            setPadding(0, dp(2), 0, 0)
         })
 
         statusBadge = TextView(this).apply {
-            text = "● آفلاین"
-            textSize = 11.5f
-            setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(dp(12), dp(5), dp(12), dp(5))
-            background = roundedBg(colRed, 20)
+            text = "آفلاین"
+            textSize = 11f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding(dp(13), dp(6), dp(13), dp(6))
+            background = SamenGlass.tinted(this@MainActivity, colRed, 20, 0x24)
         }
 
         header.addView(titleCol)
@@ -419,6 +496,7 @@ class MainActivity : AppCompatActivity() {
         dashboardPro = DashboardProManager(
             context = this,
             isHostRole = isHost,
+            isDark = ThemeManager.isDark(this),
             onToggleService = {
                 if (isHost) {
                     val intent = Intent(this, HostBridgeService::class.java)
@@ -472,124 +550,24 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onOpenSettingsMenu = {
-                showProSettingsDialog()
+                showPremiumSettings()
+            },
+            onOpenConnections = {
+                showConnectionCenter()
+            },
+            onSyncAll = {
+                if (isConnected) {
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
+                    Toast.makeText(this, "در حال همگام‌سازی پیامک، تماس و مخاطبین...", Toast.LENGTH_SHORT).show()
+                } else {
+                    showConnectionCenter()
+                }
             }
         )
         return dashboardPro.buildRootView()
-    }
-
-    private fun showProSettingsDialog() {
-        val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
-        val items = mutableListOf<String>()
-        val echoNow = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("echo_mode", CallAudioRouter.ECHO_AUTO)
-        val echoLabel = when (echoNow) {
-            CallAudioRouter.ECHO_STRONG -> "قوی"
-            CallAudioRouter.ECHO_OFF -> "خاموش"
-            else -> "خودکار"
-        }
-        items.add("🎙️ حذف اکوی مکالمه: $echoLabel (برای تغییر لمس کنید)")
-        if (!isHost) {
-            val audioModeLabel = if (bluetoothHeadsetMode) "🎧 حالت صدا: هندزفری بلوتوث (تغییر به بدون هندزفری)" else "🔊 حالت صدا: مستقیم روی شبکه (تغییر به هندزفری)"
-            items.add(audioModeLabel)
-            items.add("🔔 پیدا کردن گوشی اول (زنگ هشدار)")
-            items.add("🔄 همگام‌سازی کامل پیامک‌ها و تماس‌ها")
-            items.add("📷 اسکن QR / وارد کردن کد اتصال سریع")
-            items.add("📶 اتصال از طریق وای‌فای / بلوتوث / IP دستی")
-            items.add("📱 انتخاب سیم‌کارت پیش‌فرض ($sim1Label / $sim2Label)")
-            items.add("🔄 سوئیچ هوشمند وای‌فای ↔ بلوتوث")
-            items.add("💬 همگام‌سازی کامل با اپ پیامک گوشی (Default SMS)")
-            items.add("📞 اتصال به اپ تلفن گوشی (شماره‌گیری مستقیم)")
-            items.add("🖼 مجوز نمایش تمام‌صفحه تماس")
-            items.add("⛔ قطع دستی اتصال")
-        } else {
-            items.add("📷 نمایش کد QR اتصال سریع برای گوشی دوم")
-            items.add("📡 فعال‌سازی خواندن کدهای USSD (Accessibility)")
-            items.add("🔔 مجوز پاسخ و قطع تماس (مخصوص اندروید ۵ تا ۸)")
-        }
-        if (!isHost) {
-            items.add("💾 پشتیبان‌گیری و خروجی پیامک‌ها و مخاطبین")
-        }
-        items.add("🔓 رفع محدودیت باتری در قفل صفحه")
-        items.add("🔁 تغییر نقش گوشی (گوشی اول ↔ گوشی دوم)")
-        items.add("📖 راهنمای سریع راه‌اندازی")
-        items.add("ℹ️ درباره ما و اطلاعات لایسنس")
-
-        AlertDialog.Builder(this)
-            .setTitle("⚙️ تنظیمات Samen Pro")
-            .setItems(items.toTypedArray()) { _, which ->
-                val chosen = items[which]
-                when {
-                    chosen.contains("حذف اکوی مکالمه") -> {
-                        val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
-                        val next = (prefs.getInt("echo_mode", CallAudioRouter.ECHO_AUTO) + 1) % 3
-                        prefs.edit().putInt("echo_mode", next).apply()
-                        val msg = when (next) {
-                            CallAudioRouter.ECHO_STRONG -> "حذف اکو: قوی (از مکالمه بعدی اعمال می‌شود)"
-                            CallAudioRouter.ECHO_OFF -> "حذف اکو: خاموش (از مکالمه بعدی اعمال می‌شود)"
-                            else -> "حذف اکو: خودکار (از مکالمه بعدی اعمال می‌شود)"
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    }
-                    chosen.contains("حالت صدا:") -> {
-                        bluetoothHeadsetMode = !bluetoothHeadsetMode
-                        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
-                            .putBoolean("bt_headset_mode", bluetoothHeadsetMode)
-                            .putBoolean("direct_wifi_voice_v96", !bluetoothHeadsetMode).apply()
-                        val label = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوثی فعال شد" else "🔊 حالت مکالمه مستقیم روی شبکه فعال شد"
-                        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
-                    }
-                    chosen.contains("پیدا کردن گوشی اول") -> {
-                        if (isConnected) {
-                            sendEncryptedToHost(JSONObject().put("type", "CMD_FIND_HOST").toString())
-                            Toast.makeText(this, "زنگ هشدار گوشی اول فعال شد 🔔", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    chosen.contains("همگام‌سازی کامل") -> {
-                        if (isConnected) {
-                            sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
-                            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
-                            sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
-                            Toast.makeText(this, "در حال همگام‌سازی کامل پیامک‌ها و تماس‌ها...", Toast.LENGTH_SHORT).show()
-                        } else {
-                            showConnectionPickerDialog()
-                        }
-                    }
-                    chosen.contains("نمایش کد QR") -> QuickPairQrManager.showHostQrDialog(this)
-                    chosen.contains("اسکن QR") -> QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
-                        if (ip.isNotBlank()) connectToHost(ip)
-                        else if (bt.isNotBlank()) connectToHostBluetooth(bt, "Host")
-                    }
-                    chosen.contains("اتصال از طریق") -> showConnectionPickerDialog()
-                    chosen.contains("انتخاب سیم‌کارت") -> showSimPickerDialog()
-                    chosen.contains("سوئیچ هوشمند") -> toggleAutoSwitchSetting()
-                    chosen.contains("همگام‌سازی کامل با اپ پیامک") -> requestDefaultSmsRole()
-                    chosen.contains("اتصال به اپ تلفن") -> requestCallRedirectionRole()
-                    chosen.contains("نمایش تمام‌صفحه") -> requestOverlayPerm()
-                    chosen.contains("قطع دستی") -> {
-                        userManuallyDisconnected = true
-                        disconnectClient()
-                        updateBadge("● آفلاین", colRed)
-                    }
-                    chosen.contains("USSD") -> {
-                        try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
-                    }
-                    chosen.contains("پاسخ و قطع تماس") -> {
-                        try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
-                    }
-                    chosen.contains("محدودیت باتری") -> requestBatteryUnrestricted()
-                    chosen.contains("پشتیبان‌گیری") -> exportSmsAndContactsBackup()
-                    chosen.contains("راهنمای سریع") -> showBeginnerGuideDialog()
-                    chosen.contains("درباره ما") -> showAboutUsDialog()
-                    chosen.contains("تغییر نقش") -> {
-                        roleManager.resetRole()
-                        recreate()
-                    }
-                }
-            }
-            .setNegativeButton("بستن", null)
-            .show()
     }
 
     private fun showConnectionPickerDialog() {
@@ -764,6 +742,7 @@ class MainActivity : AppCompatActivity() {
     private fun buildSmsTabV6(): View {
         smsUiManager = SmsUiManager(
             context = this,
+            isDark = ThemeManager.isDark(this),
             onSendSms = { to, body, sim ->
                 val effectiveSim = if (sim == -1) selectedSimSlot else sim
                 val json = JSONObject().apply {
@@ -982,247 +961,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ==================== تب ۵: گزارشات ====================
-    private fun buildLogsTab(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(10))
-        }
-        topRow.addView(styledButton("🗑 پاک کردن", colRed) { logText.text = "گزارشات پاک شد.\n" }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, 0, 0) }
-        })
-        topRow.addView(styledButton("📋 کپی", colAccent) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("SamenProLogs", logText.text.toString()))
-            Toast.makeText(this, "گزارشات کپی شد", Toast.LENGTH_SHORT).show()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(0, 0, dp(4), 0) }
-        })
-        root.addView(topRow)
-
-        val logCard = cardContainer().apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        }
-        logText = TextView(this).apply {
-            text = "Samen Pro v11.0 آماده...\n"
-            textSize = 11f
-            setTextColor(colSubText)
-            setLineSpacing(dp(4).toFloat(), 1f)
-        }
-        scroll.addView(logText)
-        logCard.addView(scroll)
-        root.addView(logCard)
-        return root
-    }
-
-    // ==================== صفحه تمام‌صفحه تماس ====================
-    private fun buildInCallOverlay(): LinearLayout {
-        val overlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#080E1E"))
-            setPadding(dp(20), dp(42), dp(20), dp(32))
-            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            isClickable = true
-            isFocusable = true
-        }
-
-        // Top Connection & Duplex Voice Quality Pill Bar
-        val topStatusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            background = roundedBg(Color.parseColor("#131E36"), 16)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(20) }
-        }
-        inCallQualityTv = TextView(this).apply {
-            text = "📶 اتصال J2: آماده"
-            textSize = 11.5f
-            setTextColor(colGreen)
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        inCallDuplexTv = TextView(this).apply {
-            text = "🎧 حالت هندزفری بلوتوث"
-            textSize = 11.5f
-            setTextColor(colAccent)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.END
-        }
-        topStatusRow.addView(inCallQualityTv)
-        topStatusRow.addView(inCallDuplexTv)
-        overlay.addView(topStatusRow)
-
-        inCallAvatar = TextView(this).apply {
-            text = "📞"; textSize = 34f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-            background = roundedBg(colCardLight, 50)
-            layoutParams = LinearLayout.LayoutParams(dp(88), dp(88))
-        }
-        overlay.addView(inCallAvatar)
-
-        inCallName = TextView(this).apply {
-            text = "مخاطب ناشناس"; textSize = 24f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(14), 0, dp(4))
-        }
-        overlay.addView(inCallName)
-
-        inCallNumber = TextView(this).apply {
-            text = ""; textSize = 15f; setTextColor(colSubText); textDirection = View.TEXT_DIRECTION_LTR
-        }
-        overlay.addView(inCallNumber)
-
-        inCallStatus = TextView(this).apply {
-            text = "تماس ورودی از گوشی اول..."; textSize = 15f; setTextColor(colAccent)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(10), 0, dp(22))
-        }
-        overlay.addView(inCallStatus)
-
-        // 3-Way Audio Output Selector: بلندگوی مکالمه | بلندگوی داخلی | بلوتوث
-        val routeLabel = TextView(this).apply {
-            text = "مسیر خروجی صدا:"
-            textSize = 12f
-            setTextColor(colSubText)
-            setPadding(0, 0, 0, dp(8))
-        }
-        overlay.addView(routeLabel)
-
-        val routeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(18) }
-        }
-        btnInCallEarpiece = TextView(this).apply {
-            text = "📱 بلندگوی مکالمه"
-            textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(8), dp(11), dp(8), dp(11))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
-            setOnClickListener { applyInCallAudioRoute(CallAudioRouter.ROUTE_EARPIECE) }
-        }
-        btnInCallSpeaker = TextView(this).apply {
-            text = "🔊 بلندگوی داخلی"
-            textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(8), dp(11), dp(8), dp(11))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
-            setOnClickListener { applyInCallAudioRoute(CallAudioRouter.ROUTE_SPEAKER) }
-        }
-        btnInCallBluetooth = TextView(this).apply {
-            text = "🎧 بلوتوث"
-            textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(8), dp(11), dp(8), dp(11))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
-            setOnClickListener { applyInCallAudioRoute(CallAudioRouter.ROUTE_BLUETOOTH) }
-        }
-        routeRow.addView(btnInCallEarpiece)
-        routeRow.addView(btnInCallSpeaker)
-        routeRow.addView(btnInCallBluetooth)
-        overlay.addView(routeRow)
-
-        // Microphone Mute & Live Wi-Fi Voice Sync Row
-        val midRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(20))
-        }
-        btnInCallMute = circleActionBtn("🎙️ میکروفون", colCard) {
-            isMicMuted = !isMicMuted
-            callAudioRouter?.isMuted = isMicMuted
-            btnInCallMute.background = roundedBg(if (isMicMuted) colRed else colCard, 40)
-            btnInCallMute.text = if (isMicMuted) "🔇 بی‌صدا" else "🎙️ میکروفون"
-        }
-        val btnAudioSync = circleActionBtn("🔄 صدای شبکه", colPurple) {
-            if (callAudioRouter == null) {
-                sendStartAudioCommandToHost()
-                startLocalAudioBridge()
-                Toast.makeText(this, "صدای مکالمه روی وای‌فای فعال شد", Toast.LENGTH_SHORT).show()
-            } else {
-                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
-                stopLocalAudioBridge()
-                Toast.makeText(this, "صدای شبکه متوقف شد", Toast.LENGTH_SHORT).show()
-            }
-        }
-        midRow.addView(btnInCallMute)
-        midRow.addView(btnAudioSync)
-        overlay.addView(midRow)
-
-        overlay.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) })
-
-        val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        btnInCallAnswer = TextView(this).apply {
-            text = "📞 پاسخ"; textSize = 16f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-            background = roundedBg(colGreen, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(105), dp(62)).apply { setMargins(dp(5), 0, dp(5), 0) }
-            setOnClickListener {
-                ClientBridgeService.stopRingtone()
-                sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
-                if (!bluetoothHeadsetMode) {
-                    sendStartAudioCommandToHost()
-                    startLocalAudioBridge()
-                }
-                startCallTimer()
-                btnInCallAnswer.visibility = View.GONE
-                btnInCallRejectSms.visibility = View.GONE
-            }
-        }
-        val btnEnd = TextView(this).apply {
-            text = "📵 پایان تماس"; textSize = 16f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-            background = roundedBg(colRed, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(120), dp(62)).apply { setMargins(dp(5), 0, dp(5), 0) }
-            setOnClickListener {
-                ClientBridgeService.stopRingtone()
-                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
-                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
-                hideInCallScreen()
-            }
-        }
-        btnInCallRejectSms = TextView(this).apply {
-            text = "💬 رد+پیامک"; textSize = 14f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-            background = roundedBg(colAmber, 45)
-            layoutParams = LinearLayout.LayoutParams(dp(105), dp(62)).apply { setMargins(dp(5), 0, dp(5), 0) }
-            setOnClickListener {
-                val targetNum = inCallNumber.text.toString().replace("⁦", "").replace("⁩", "").replace("‎", "").trim()
-                ClientBridgeService.stopRingtone()
-                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
-                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
-                hideInCallScreen()
-                if (targetNum.isNotBlank()) showQuickRejectSmsDialog(targetNum)
-            }
-        }
-        bottomRow.addView(btnInCallAnswer)
-        bottomRow.addView(btnEnd)
-        bottomRow.addView(btnInCallRejectSms)
-        overlay.addView(bottomRow)
-
-        applyInCallAudioRoute(CallAudioRouter.ROUTE_BLUETOOTH)
-        return overlay
-    }
-
     private fun applyInCallAudioRoute(route: Int) {
         selectedAudioRoute = route
         isSpeakerOn = (route == CallAudioRouter.ROUTE_SPEAKER)
         callAudioRouter?.setAudioRoute(route)
         if (::btnInCallEarpiece.isInitialized && ::btnInCallSpeaker.isInitialized && ::btnInCallBluetooth.isInitialized) {
-            val activeBg = roundedBg(colAccent, 14)
-            val inactiveBg = roundedBg(colCard, 14)
+            val activeBg = SamenGlass.accentFill(this, 16)
+            val inactiveBg = SamenGlass.glass(this, 16, 0x12FFFFFF, 0x06FFFFFF)
             btnInCallEarpiece.background = if (route == CallAudioRouter.ROUTE_EARPIECE) activeBg else inactiveBg
-            btnInCallEarpiece.setTextColor(if (route == CallAudioRouter.ROUTE_EARPIECE) Color.BLACK else Color.WHITE)
+            btnInCallEarpiece.setTextColor(Color.WHITE)
             btnInCallEarpiece.setTypeface(null, if (route == CallAudioRouter.ROUTE_EARPIECE) Typeface.BOLD else Typeface.NORMAL)
 
             btnInCallSpeaker.background = if (route == CallAudioRouter.ROUTE_SPEAKER) activeBg else inactiveBg
-            btnInCallSpeaker.setTextColor(if (route == CallAudioRouter.ROUTE_SPEAKER) Color.BLACK else Color.WHITE)
+            btnInCallSpeaker.setTextColor(Color.WHITE)
             btnInCallSpeaker.setTypeface(null, if (route == CallAudioRouter.ROUTE_SPEAKER) Typeface.BOLD else Typeface.NORMAL)
 
             btnInCallBluetooth.background = if (route == CallAudioRouter.ROUTE_BLUETOOTH) activeBg else inactiveBg
-            btnInCallBluetooth.setTextColor(if (route == CallAudioRouter.ROUTE_BLUETOOTH) Color.BLACK else Color.WHITE)
+            btnInCallBluetooth.setTextColor(Color.WHITE)
             btnInCallBluetooth.setTypeface(null, if (route == CallAudioRouter.ROUTE_BLUETOOTH) Typeface.BOLD else Typeface.NORMAL)
         }
+        refreshCallBar()
     }
 
     private fun sendStartAudioCommandToHost() {
@@ -1270,26 +1028,189 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showInCallScreen(number: String, isIncoming: Boolean) {
+        // جلوگیری از ساخت نشست تکراری؛ اگر تماسی فعال است فقط صفحه تماس بازیابی می‌شود.
+        if (callSessionActive) {
+            restoreCallScreen()
+            return
+        }
+        callSessionActive = true
+        callSessionIncoming = isIncoming
+        callSessionNumber = number
+        callSessionName = ""
+        incomingRingSilenced = false
+        callOverlayMinimized = false
         acquireCallAudioFocus()
+        MediaPlaybackGuard.onCallStarted(this)
         isMicMuted = false
         if (::btnInCallMute.isInitialized) {
             btnInCallMute.background = roundedBg(colCard, 40)
             btnInCallMute.text = "🎙️ میکروفون"
         }
         val resolved = contactsManager.resolveName(number)
-        inCallName.text = if (resolved == number) "\u2066\u200E$number\u2069" else resolved
-        inCallNumber.text = "\u2066\u200E$number\u2069"
-        inCallAvatar.text = if (resolved.isNotEmpty() && resolved != number) resolved.take(1) else "📞"
-        inCallStatus.text = if (isIncoming) "تماس ورودی از گوشی اول..." else "در حال شماره‌گیری..."
-        btnInCallAnswer.visibility = if (isIncoming) View.VISIBLE else View.GONE
-        btnInCallRejectSms.visibility = if (isIncoming) View.VISIBLE else View.GONE
+        callSessionName = if (resolved == number) number else resolved
+        if (::inCallName.isInitialized) inCallName.text = if (resolved == number) "\u2066\u200E$number\u2069" else resolved
+        if (::inCallNumber.isInitialized) inCallNumber.text = "\u2066\u200E$number\u2069"
+        if (::inCallAvatar.isInitialized) inCallAvatar.text = if (resolved.isNotEmpty() && resolved != number) resolved.take(1) else "📞"
+        if (::inCallStatus.isInitialized) inCallStatus.text = if (isIncoming) "تماس ورودی از گوشی اول..." else "در حال شماره‌گیری..."
+        if (::inCallStatus.isInitialized) inCallStatus.setTextColor(SamenGlass.ACCENT_SOFT)
+        if (::btnInCallAnswer.isInitialized) btnInCallAnswer.visibility = if (isIncoming) View.VISIBLE else View.GONE
+        if (::btnInCallRejectSms.isInitialized) btnInCallRejectSms.visibility = if (isIncoming) View.VISIBLE else View.GONE
         if (::inCallQualityTv.isInitialized) inCallQualityTv.text = "📶 اتصال J2: برقرار"
         if (::inCallDuplexTv.isInitialized) {
             inCallDuplexTv.text = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوث" else "🎙️ صدای دوطرفه وای‌فای"
         }
         applyInCallAudioRoute(if (bluetoothHeadsetMode) CallAudioRouter.ROUTE_BLUETOOTH else CallAudioRouter.ROUTE_EARPIECE)
-        inCallOverlay.visibility = View.VISIBLE
+        if (::inCallWaitingPanel.isInitialized) inCallWaitingPanel.visibility = View.GONE
+        if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.VISIBLE
+        if (::activeCallBar.isInitialized) activeCallBar.visibility = View.GONE
         if (!isIncoming) startCallTimer()
+        refreshCallBar()
+    }
+
+    /** کوچک کردن صفحه تماس: مکالمه و صدا ادامه می‌یابد و نوار تماس فعال نمایش داده می‌شود. */
+    private fun minimizeCallScreen() {
+        if (!callSessionActive) return
+        callOverlayMinimized = true
+        if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.GONE
+        refreshCallBar()
+    }
+
+    /** بازگشت به صفحه تماس همان نشست جاری، بدون ساخت تماس جدید. */
+    private fun restoreCallScreen() {
+        if (!callSessionActive) return
+        callOverlayMinimized = false
+        if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.VISIBLE
+        if (::inCallStatus.isInitialized && !isCallTimerRunning && !callSessionIncoming) {
+            inCallStatus.text = "در حال شماره‌گیری..."
+        }
+        refreshCallBar()
+    }
+
+    private fun callBarStateText(): String {
+        if (!isCallTimerRunning) {
+            return if (callSessionIncoming) "تماس ورودی • در انتظار پاسخ" else "در حال شماره‌گیری..."
+        }
+        val elapsed = ((System.currentTimeMillis() - callStartTimeMs) / 1000).coerceAtLeast(0)
+        return String.format(Locale.US, "مکالمه فعال • %02d:%02d", elapsed / 60, elapsed % 60)
+    }
+
+    private fun refreshCallBar() {
+        if (!::activeCallBar.isInitialized) return
+        if (!callSessionActive) {
+            activeCallBar.visibility = View.GONE
+            return
+        }
+        activeCallBar.visibility = if (callOverlayMinimized) View.VISIBLE else View.GONE
+        if (::callBarName.isInitialized) callBarName.text = callSessionName.ifBlank { callSessionNumber }
+        if (::callBarNumber.isInitialized) callBarNumber.text = "\u2066\u200E$callSessionNumber\u2069"
+        if (::callBarDuration.isInitialized) callBarDuration.text = callBarStateText()
+        if (::callBarMute.isInitialized) {
+            callBarMute.text = if (isMicMuted) "🔇" else "🎙️"
+            callBarMute.background = SamenGlass.withRipple(
+                SamenGlass.tinted(this, if (isMicMuted) colRed else colCard, 14, 0x55), 0x33FFFFFF
+            )
+        }
+        if (::callBarSpeaker.isInitialized) {
+            callBarSpeaker.text = if (isSpeakerOn) "🔊" else "📞"
+            callBarSpeaker.background = SamenGlass.withRipple(
+                SamenGlass.tinted(this, if (isSpeakerOn) colGreen else colCard, 14, 0x55), 0x33FFFFFF
+            )
+        }
+    }
+
+    private fun toggleMicMute() {
+        isMicMuted = !isMicMuted
+        callAudioRouter?.isMuted = isMicMuted
+        if (::btnInCallMute.isInitialized) {
+            btnInCallMute.background = if (isMicMuted) {
+                SamenGlass.withRipple(SamenGlass.tinted(this, colRed, 40, 0x40))
+            } else {
+                SamenGlass.withRipple(SamenGlass.glass(this, 40, 0x20FFFFFF, 0x0CFFFFFF, 0x30FFFFFF))
+            }
+            btnInCallMute.text = if (isMicMuted) "بی‌صدا" else "میکروفون"
+        }
+        refreshCallBar()
+    }
+
+    private fun endActiveCall() {
+        ClientBridgeService.stopRingtone()
+        sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+        sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+        hideInCallScreen()
+    }
+
+    /** نوار فشرده مکالمه که در همه بخش‌های برنامه دیده می‌شود. */
+    private fun buildActiveCallBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SamenGlass.glassPanel(this@MainActivity, 18)
+            setPadding(dp(12), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(12), dp(2), dp(12), dp(4)) }
+        }
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(0, 0, dp(8), 0)
+            isClickable = true
+            setOnClickListener { restoreCallScreen() }
+        }
+        callBarName = TextView(this).apply {
+            text = "مکالمه فعال"
+            textSize = 13f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+        }
+        callBarNumber = TextView(this).apply {
+            text = ""
+            textSize = 10.5f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            textDirection = View.TEXT_DIRECTION_LTR
+            maxLines = 1
+        }
+        callBarDuration = TextView(this).apply {
+            text = ""
+            textSize = 10.5f
+            setTextColor(colGreen)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(1), 0, 0)
+        }
+        info.addView(callBarName)
+        info.addView(callBarNumber)
+        info.addView(callBarDuration)
+        bar.addView(info)
+
+        fun barChip(label: String, color: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = SamenGlass.withRipple(SamenGlass.tinted(this@MainActivity, color, 14, 0x55), 0x33FFFFFF)
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(5) }
+            contentDescription = label
+            setOnClickListener { onClick() }
+        }
+        bar.addView(barChip("بازگشت", colAccent) { restoreCallScreen() })
+        callBarMute = barChip("🎙️", colCard) { toggleMicMute() }
+        callBarSpeaker = barChip("📞", colCard) {
+            applyInCallAudioRoute(
+                if (selectedAudioRoute == CallAudioRouter.ROUTE_SPEAKER) CallAudioRouter.ROUTE_EARPIECE
+                else CallAudioRouter.ROUTE_SPEAKER
+            )
+        }
+        bar.addView(callBarMute)
+        bar.addView(callBarSpeaker)
+        bar.addView(barChip("پایان", colRed) { endActiveCall() })
+        return bar
     }
 
     private fun startCallTimer() {
@@ -1302,9 +1223,15 @@ class MainActivity : AppCompatActivity() {
     private fun hideInCallScreen() {
         isCallTimerRunning = false
         uiHandler.removeCallbacks(callTimerRunnable)
+        callSessionActive = false
+        callSessionIncoming = false
+        incomingRingSilenced = false
+        callOverlayMinimized = false
         stopLocalAudioBridge()
-        inCallOverlay.visibility = View.GONE
+        if (::activeCallBar.isInitialized) activeCallBar.visibility = View.GONE
+        if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.GONE
         releaseCallAudioFocusDelayed()
+        MediaPlaybackGuard.onCallEnded(this)
     }
 
     // ==================== لایسنس ====================
@@ -1328,6 +1255,7 @@ class MainActivity : AppCompatActivity() {
         licenseManager.verifyRemoteRevocation { msg ->
             runOnUiThread {
                 try {
+                    getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putBoolean("was_host_running", false).apply()
                     stopService(Intent(this, HostBridgeService::class.java))
                     stopService(Intent(this, ClientBridgeService::class.java))
                 } catch (_: Exception) {}
@@ -1344,6 +1272,27 @@ class MainActivity : AppCompatActivity() {
             isClickable = true; isFocusable = true
         }
         val card = cardContainer()
+        val rolePrefs = getSharedPreferences("samen_pro_role_v6", Context.MODE_PRIVATE)
+        val role = rolePrefs.getInt("device_role", 0)
+        if (role == 2) {
+            // Secondary phone pairing flow
+            card.addView(TextView(this).apply { text = "🔒 فعال‌سازی گوشی دوم"; textSize = 20f; setTextColor(colText); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER })
+            val pairInput = styledInput("کد Pairing از گوشی اول")
+            card.addView(pairInput)
+            val statusTxt = TextView(this).apply { text = "کد Pairing را از گوشی اول دریافت و اینجا وارد کنید."; textSize = 12f; setTextColor(colAmber); gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(10)) }
+            card.addView(statusTxt)
+            card.addView(styledButton("🔗 فعال‌سازی گوشی دوم", colGreen) {
+                statusTxt.text = "در حال فعال‌سازی..."
+                licenseManager.registerSecondary(pairInput.text.toString().trim()) { ok, msg ->
+                    runOnUiThread {
+                        statusTxt.text = msg
+                        if (ok) { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); recreate() }
+                    }
+                }
+            }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(8), 0, 0) } })
+            overlay.addView(card)
+            return overlay
+        }
         card.addView(TextView(this).apply {
             text = "🔒 فعال‌سازی Samen Pro"; textSize = 20f; setTextColor(colText); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
         })
@@ -1411,9 +1360,10 @@ class MainActivity : AppCompatActivity() {
                 val hotspotOn = json.optBoolean("hotspotEnabled", false)
                 val btTetherOn = json.optBoolean("btTetherEnabled", false)
                 runOnUiThread {
-                    updateBadge("● متصل ($bat%)", colGreen)
+                    val label = currentTransportLabel()
+                    updateBadge("● متصل • $label", colGreen)
                     if (::dashboardPro.isInitialized) {
-                        dashboardPro.updateConnectionState(true, "متصل", "$model • IP: $ip", op, bat)
+                        dashboardPro.updateConnectionState(true, label, "$model • اتصال از طریق $label • IP: $ip", op, bat)
                         dashboardPro.updateHostNetworkState(dataOn, hotspotOn, btTetherOn)
                         if (bat in 1..15) dashboardPro.showSelfHealingAlert("شارژ گوشی اول کم است ($bat%)")
                     }
@@ -1515,8 +1465,36 @@ class MainActivity : AppCompatActivity() {
                 val number = json.optString("number")
                 runOnUiThread { applyLockScreenFlags(); showInCallScreen(number, isIncoming = true) }
             }
+            "CALL_WAITING" -> {
+                val number = json.optString("number")
+                val name = json.optString("name")
+                val activeNumber = json.optString("activeNumber")
+                runOnUiThread {
+                    val info = CallWaitingManager.WaitingInfo(number, name, activeNumber, System.currentTimeMillis())
+                    SamenNotifier.showCallWaiting(this, info)
+                    applyLockScreenFlags()
+                    if (!::inCallOverlay.isInitialized) return@runOnUiThread
+                    callOverlayMinimized = false
+                    inCallOverlay.visibility = View.VISIBLE
+                    refreshCallBar()
+                    if (::inCallWaitingPanel.isInitialized) {
+                        inCallWaitingName.text = if (name.isNotBlank()) name else number
+                        inCallWaitingNumber.text = "\u2066\u200E$number\u2069"
+                        if (::inCallWaitingActive.isInitialized) inCallWaitingActive.text = "مکالمه فعال: ${activeNumber.ifBlank { "مخاطب" }}"
+                        inCallWaitingPanel.visibility = View.VISIBLE
+                    }
+                    if (::inCallStatus.isInitialized) {
+                        inCallStatus.text = "تماس دوم در انتظار است — یکی را انتخاب کنید"
+                    }
+                }
+            }
             "CALL_ACTIVE" -> runOnUiThread {
+                callSessionIncoming = false
+                incomingRingSilenced = false
+                if (::inCallStatus.isInitialized) inCallStatus.setTextColor(SamenGlass.ACCENT_SOFT)
                 startCallTimer()
+                refreshCallBar()
+                if (::inCallWaitingPanel.isInitialized) inCallWaitingPanel.visibility = View.GONE
                 if (::btnInCallRejectSms.isInitialized) btnInCallRejectSms.visibility = View.GONE
                 if (!bluetoothHeadsetMode && callAudioRouter == null) {
                     sendStartAudioCommandToHost()
@@ -1527,6 +1505,7 @@ class MainActivity : AppCompatActivity() {
                 ClientBridgeService.stopRingtone()
                 runOnUiThread {
                     acquireCallAudioFocus()
+                    if (::inCallWaitingPanel.isInitialized) inCallWaitingPanel.visibility = View.GONE
                     hideInCallScreen()
                     updateSmsNavBadge()
                 }
@@ -1575,6 +1554,93 @@ class MainActivity : AppCompatActivity() {
         CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
     }
 
+    /** بررسی واقعی مجوزها/سرویس‌ها — بدون هیچ مقدار ساختگی. */
+    private fun showSystemHealthDialog() {
+        val sb = StringBuilder()
+        sb.append("دستگاه: ${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
+        sb.append("نقش فعال: ${if (deviceRole == RoleOnboardingManager.ROLE_HOST) "گوشی اول (Host)" else "گوشی دوم (Client)"}\n\n")
+
+        sb.append("— مجوزها —\n")
+        val perms = listOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_PHONE_STATE,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.SEND_SMS,
+            Manifest.permission.RECEIVE_SMS,
+            Manifest.permission.CAMERA
+        )
+        val missing = ArrayList<String>()
+        for (p in perms) {
+            val ok = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+            if (!ok) missing.add(p)
+            sb.append(if (ok) "✓ " else "✗ ").append(p.substringAfterLast('.')).append('\n')
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val ok = ContextCompat.checkSelfPermission(this, "android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED
+            if (!ok) missing.add("android.permission.POST_NOTIFICATIONS")
+            sb.append(if (ok) "✓ " else "✗ ").append("POST_NOTIFICATIONS\n")
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            val overlay = android.provider.Settings.canDrawOverlays(this)
+            sb.append(if (overlay) "✓ " else "✗ ").append("SYSTEM_ALERT_WINDOW (نمایش روی برنامه‌ها)\n")
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val notif = nm.areNotificationsEnabled()
+            sb.append(if (notif) "✓ " else "✗ ").append("اعلان‌ها فعال\n")
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val batt = pm.isIgnoringBatteryOptimizations(packageName)
+            sb.append(if (batt) "✓ " else "✗ ").append("معاف از بهینه‌سازی باتری\n")
+        }
+
+        sb.append("\n— سرویس‌ها —\n")
+        sb.append(if (HostBridgeService.isRunning) "✓ " else "✗ ").append("HostBridgeService (گوشی اول)\n")
+        sb.append(if (ClientBridgeService.isRunning) "✓ " else "✗ ").append("ClientBridgeService (گوشی دوم)\n")
+        sb.append(if (isConnected) "✓ " else "✗ ").append("اتصال دو گوشی\n")
+
+        sb.append("\n— لایسنس —\n")
+        sb.append("✓ فعال (بدون محدودیت)").append('\n')
+
+        val crash = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getString("last_crash", "") ?: ""
+        sb.append("\n— آخرین خطای ثبت‌شده —\n")
+        sb.append(if (crash.isBlank()) "موردی ثبت نشده" else crash.take(700)).append('\n')
+
+        val scroll = ScrollView(this).apply {
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            addView(TextView(this@MainActivity).apply {
+                text = sb.toString()
+                textSize = 11.5f
+                setTextColor(SamenGlass.TEXT)
+                setTextIsSelectable(true)
+                typeface = Typeface.MONOSPACE
+            })
+        }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("وضعیت سیستم")
+            .setView(scroll)
+            .setPositiveButton("کپی گزارش") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("SamenHealth", sb.toString()))
+                Toast.makeText(this, "گزارش کپی شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("تنظیمات برنامه") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                            .setData(android.net.Uri.parse("package:$packageName"))
+                    )
+                } catch (_: Exception) {}
+            }
+            .setNegativeButton("بستن", null)
+        if (missing.isNotEmpty()) {
+            builder.setNeutralButton("اعطای مجوزهای باقی‌مانده") { _, _ ->
+                try { ActivityCompat.requestPermissions(this, missing.toTypedArray(), 991) } catch (_: Exception) {}
+            }
+        }
+        builder.show()
+    }
+
     private fun showAboutUsDialog() {
         val myId = licenseManager.getDeviceId()
         val scroll = ScrollView(this)
@@ -1584,7 +1650,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(16), dp(20), dp(12))
         }
         box.addView(TextView(this).apply {
-            text = "Samen Pro — نسخه تجاری ۸.۲"
+            text = "Samen Pro — نسخه ۹.۰ Midnight Glass"
             textSize = 18f
             setTextColor(colAccent)
             setTypeface(null, Typeface.BOLD)
@@ -1691,35 +1757,48 @@ class MainActivity : AppCompatActivity() {
 
     // ==================== ناوبری پایین ====================
     private fun buildBottomNav(): View {
+        val wrapper = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(14), dp(4), dp(14), dp(14))
+        }
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(colSurface)
-            setPadding(dp(4), dp(8), dp(4), dp(10))
+            background = SamenGlass.glassPanel(this@MainActivity, 26)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         }
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
         val tabItems = if (isHost) {
-            listOf(Pair(0, "داشبورد"), Pair(4, "گزارشات"))
+            listOf(Pair(0, "داشبورد"), Pair(4, "بیشتر"))
         } else {
-            listOf(Pair(0, "داشبورد"), Pair(1, "تماس"), Pair(2, "پیامک"), Pair(3, "مخاطبین"), Pair(4, "گزارشات"))
+            listOf(Pair(0, "داشبورد"), Pair(1, "تماس"), Pair(2, "پیامک"), Pair(3, "مخاطبین"), Pair(4, "بیشتر"))
         }
         navButtons.clear()
         for ((tabIdx, label) in tabItems) {
             val tv = TextView(this).apply {
                 text = label
                 tag = tabIdx
-                textSize = if (isHost) 13f else 11.5f
+                textSize = if (isHost) 12.5f else 11.5f
                 gravity = Gravity.CENTER
-                setPadding(dp(2), dp(10), dp(2), dp(10))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(6), 0, dp(6), 0) }
+                setTextColor(SamenGlass.TEXT_MUTED)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                setPadding(dp(2), dp(11), dp(2), dp(11))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
                 setOnClickListener { switchTab(tabIdx) }
             }
             navButtons.add(tv)
             nav.addView(tv)
         }
-        return nav
+        wrapper.addView(nav)
+        return wrapper
     }
 
     private fun switchTab(index: Int) {
+        // حرکت بین بخش‌ها، صفحه تماس را کوچک می‌کند؛ نشست مکالمه دست‌نخورده می‌ماند.
+        if (callSessionActive) minimizeCallScreen()
         val safeIndex = if (deviceRole == RoleOnboardingManager.ROLE_HOST && index in 1..3) 0 else index
         activeTab = safeIndex
         if (safeIndex == 1) {
@@ -1745,14 +1824,43 @@ class MainActivity : AppCompatActivity() {
         navButtons.forEach { tv ->
             val btnTabIdx = (tv.tag as? Int) ?: -1
             if (btnTabIdx == safeIndex) {
-                tv.setTextColor(Color.WHITE); tv.setTypeface(null, Typeface.BOLD); tv.background = roundedBg(colAccent, 12)
+                tv.setTextColor(Color.WHITE)
+                tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                tv.background = SamenGlass.accentFill(this, 20)
             } else {
-                tv.setTextColor(colSubText); tv.setTypeface(null, Typeface.NORMAL); tv.background = null
+                tv.setTextColor(SamenGlass.TEXT_MUTED)
+                tv.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL))
+                tv.background = null
             }
         }
     }
 
     // ==================== اتصال شبکه و بلوتوث ====================
+
+    /** برچسب نوع اتصال (بلوتوث / وای‌فای / هات‌اسپات) برای صفحه اصلی گوشی دوم. */
+    private fun currentTransportLabel(): String {
+        return when (ClientBridgeService.activeTransport) {
+            "BT" -> "بلوتوث"
+            "IP" -> {
+                val ip = connectedHostIp.removePrefix("BT:").trim()
+                val gw = wifiGatewayIp()
+                if (gw.isNotBlank() && ip == gw) "هات‌اسپات" else "وای‌فای"
+            }
+            else -> "نامشخص"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wifiGatewayIp(): String {
+        return try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            val gw = wm.dhcpInfo?.gateway ?: 0
+            if (gw != 0) "${gw and 0xFF}.${gw shr 8 and 0xFF}.${gw shr 16 and 0xFF}.${gw shr 24 and 0xFF}" else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun connectToHost(hostIp: String) {
         if (hostIp.isBlank()) return
         userManuallyDisconnected = false
@@ -1842,6 +1950,12 @@ class MainActivity : AppCompatActivity() {
         ).also {
             it.startCallBridge()
             it.setAudioRoute(selectedAudioRoute)
+            it.setVoiceAudioMode(
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                    .getInt("audio_quality_mode", VoiceAudioProfile.MODE_NORMAL)
+            )
+            it.setEchoMode(getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                .getInt("echo_mode", CallAudioRouter.ECHO_AUTO))
         }
     }
 
@@ -1918,7 +2032,8 @@ class MainActivity : AppCompatActivity() {
     private fun updateBadge(text: String, color: Int) {
         if (::statusBadge.isInitialized) {
             statusBadge.text = text
-            statusBadge.background = roundedBg(color, 20)
+            statusBadge.background = SamenGlass.tinted(this, color, 20, 0x26)
+            statusBadge.setTextColor(color)
         }
     }
 
@@ -1932,36 +2047,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ==================== ابزارک‌های پایه ====================
+    // ==================== ابزارک‌های پایه (Midnight Glass) ====================
     private fun cardContainer(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedBg(colCard, 16)
-        setPadding(dp(14), dp(14), dp(14), dp(14))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(10)) }
+        background = SamenGlass.glass(this@MainActivity, 24)
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(12)) }
     }
 
     private fun styledInput(hintText: String): EditText = EditText(this).apply {
-        hint = hintText; setHintTextColor(colSubText); setTextColor(colText); textSize = 14f
-        background = roundedBg(colSurface, 10); setPadding(dp(12), dp(10), dp(12), dp(10))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(6), 0, 0) }
+        hint = hintText; setHintTextColor(SamenGlass.TEXT_DIM); setTextColor(colText); textSize = 14f
+        background = SamenGlass.glass(this@MainActivity, 18, 0x14FFFFFF, 0x08FFFFFF)
+        setPadding(dp(16), dp(12), dp(16), dp(12))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(8), 0, 0) }
     }
 
     private fun styledButton(label: String, bgColor: Int, onClick: () -> Unit): TextView = TextView(this).apply {
-        text = label; textSize = 13f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-        setPadding(dp(12), dp(11), dp(12), dp(11)); background = roundedBg(bgColor, 12); setOnClickListener { onClick() }
+        text = label; textSize = 13f; setTextColor(Color.WHITE)
+        setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); gravity = Gravity.CENTER
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        val fill = when (bgColor) {
+            colGreen -> SamenGlass.successFill(this@MainActivity, 16)
+            colRed -> SamenGlass.dangerFill(this@MainActivity, 16)
+            colAccent -> SamenGlass.accentFill(this@MainActivity, 16)
+            else -> SamenGlass.tinted(this@MainActivity, bgColor, 16, 0x2E)
+        }
+        background = SamenGlass.withRipple(fill, 0x40FFFFFF)
+        setOnClickListener { onClick() }
     }
 
     private fun smallChip(label: String, bgColor: Int, onClick: () -> Unit): TextView = TextView(this).apply {
-        text = label; textSize = 11f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
-        setPadding(dp(10), dp(6), dp(10), dp(6)); background = roundedBg(bgColor, 10)
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4), 0, 0, 0) }
+        text = label; textSize = 11f; setTextColor(Color.WHITE)
+        setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+        setPadding(dp(12), dp(7), dp(12), dp(7))
+        background = SamenGlass.withRipple(SamenGlass.tinted(this@MainActivity, bgColor, 14, 0x30))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(5), 0, 0, 0) }
         setOnClickListener { onClick() }
     }
 
     private fun circleActionBtn(label: String, bgColor: Int, onClick: () -> Unit): TextView = TextView(this).apply {
-        text = label; textSize = 12f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-        background = roundedBg(bgColor, 40)
-        layoutParams = LinearLayout.LayoutParams(dp(84), dp(84)).apply { setMargins(dp(10), 0, dp(10), 0) }
+        text = label; textSize = 11.5f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+        background = SamenGlass.withRipple(SamenGlass.glass(this@MainActivity, 40, 0x20FFFFFF, 0x0CFFFFFF, 0x30FFFFFF))
+        layoutParams = LinearLayout.LayoutParams(dp(86), dp(86)).apply { setMargins(dp(8), 0, dp(8), 0) }
         setOnClickListener { onClick() }
     }
 
@@ -2031,5 +2158,836 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             Toast.makeText(this, "وارد تنظیمات گوشی ← برنامه‌های پیش‌فرض (Default apps) شوید و برنامه پیامک را Samen Pro انتخاب کنید", Toast.LENGTH_LONG).show()
         }
+    }
+
+    // ==================== Samen Pro 9.0 — صفحات Midnight Glass ====================
+
+    private fun premiumSectionTitle(title: String): TextView = TextView(this).apply {
+        text = title
+        textSize = 12f
+        setTextColor(SamenGlass.TEXT_DIM)
+        letterSpacing = 0.06f
+        setPadding(dp(4), dp(4), dp(4), dp(10))
+    }
+
+    private fun premiumCard(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = SamenGlass.glass(this@MainActivity, 24)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(16) }
+    }
+
+    private fun premiumDivider(): View = View(this).apply {
+        setBackgroundColor(0x14FFFFFF)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
+            setMargins(dp(16), 0, dp(16), 0)
+        }
+    }
+
+    private fun premiumRow(
+        title: String,
+        subtitle: String,
+        badge: String? = null,
+        accent: Boolean = false,
+        onClick: (() -> Unit)? = null
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        info.addView(TextView(this).apply {
+            text = title
+            textSize = 13.5f
+            setTextColor(if (accent) colAccent else SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+        })
+        info.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 11.5f
+            setTextColor(SamenGlass.TEXT_DIM)
+            setPadding(0, dp(3), 0, 0)
+        })
+        row.addView(info)
+        if (!badge.isNullOrBlank()) {
+            row.addView(TextView(this).apply {
+                text = badge
+                textSize = 10.5f
+                setTextColor(SamenGlass.ACCENT_SOFT)
+                setTypeface(null, Typeface.BOLD)
+                background = SamenGlass.tinted(this@MainActivity, SamenGlass.ACCENT, 12, 0x1F)
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+            })
+        }
+        if (onClick != null) {
+            SamenGlass.applyClickable(row, GradientDrawable().apply { setColor(Color.TRANSPARENT) })
+            row.setOnClickListener { onClick() }
+        }
+        return row
+    }
+
+    private fun buildMoreTabV9(): View {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            clipToPadding = false
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(28))
+        }
+
+        root.addView(TextView(this).apply {
+            text = "بیشتر"
+            textSize = 22f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding(dp(4), 0, dp(4), dp(6))
+        })
+        root.addView(TextView(this).apply {
+            text = "مدیریت اتصال، تنظیمات، عیب‌یابی و درباره برنامه"
+            textSize = 11.5f
+            setTextColor(SamenGlass.TEXT_DIM)
+            setPadding(dp(4), 0, dp(4), dp(16))
+        })
+
+        root.addView(premiumSectionTitle("اتصال و دستگاه‌ها"))
+        val connCard = premiumCard()
+        connCard.addView(premiumRow(
+            "مدیریت اتصال دو گوشی",
+            "وای‌فای، هات‌اسپات، بلوتوث، اسکن QR و IP دستی",
+            badge = if (isConnected) "متصل" else "آفلاین",
+            accent = true
+        ) { showConnectionCenter() })
+        connCard.addView(premiumDivider())
+        connCard.addView(premiumRow("همگام‌سازی کامل", "پیامک، سابقه تماس و مخاطبین گوشی اول") {
+            if (isConnected) {
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
+                Toast.makeText(this, "همگام‌سازی آغاز شد", Toast.LENGTH_SHORT).show()
+            } else {
+                showConnectionCenter()
+            }
+        })
+        root.addView(connCard)
+
+        root.addView(premiumSectionTitle("برنامه"))
+        val appCard = premiumCard()
+        appCard.addView(premiumRow("تنظیمات", "صدا، شبکه، پیامک، لایسنس و ابزارهای سیستم", accent = true) { showPremiumSettings() })
+        appCard.addView(premiumDivider())
+        appCard.addView(premiumRow("وضعیت مجوزها و سرویس‌ها", "بررسی واقعی مجوزها، سرویس‌ها، باتری و آخرین خطا") { showSystemHealthDialog() })
+        appCard.addView(premiumDivider())
+        appCard.addView(premiumRow("ابزار تشخیص صدا", "آزمون منابع ضبط، مسیرهای Exynos و tinymix (فقط-خواندن)", badge = "Phase 3", accent = true) { AudioDiagnosticsUi.show(this) })
+        appCard.addView(premiumDivider())
+        appCard.addView(premiumRow("مرکز ارتباطات 9.3.3", "کیفیت صدا و اکو، مدیریت تماس، انتقال تماس، تماس ازدست‌رفته، پیامک گروهی، VPN", badge = "جدید", accent = true) {
+            SamenPro93Ui.show(
+                SamenPro93Ui.Ctx(
+                    activity = this,
+                    audioModeProvider = { getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("audio_quality_mode", VoiceAudioProfile.MODE_NORMAL) },
+                    onAudioModeChanged = { mode ->
+                        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putInt("audio_quality_mode", mode).apply()
+                        callAudioRouter?.setVoiceAudioMode(mode)
+                    },
+                    onReconnectAudio = {
+                        startLocalAudioBridge()
+                    },
+                    peerIpProvider = { connectedHostIp.removePrefix("BT:").trim().ifBlank { "192.168.43.1" } },
+                    isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST),
+                    hostSmsSender = { number, message ->
+                        sendEncryptedToHost(
+                            org.json.JSONObject()
+                                .put("type", "CMD_SEND_SMS")
+                                .put("to", number)
+                                .put("body", message)
+                                .put("simSlot", selectedSimSlot)
+                                .toString()
+                        )
+                    }
+                )
+            )
+        })
+        appCard.addView(premiumDivider())
+        appCard.addView(premiumRow("راهنمای راه‌اندازی", "آموزش گام‌به‌گام اتصال دو گوشی") { showBeginnerGuideDialog() })
+        appCard.addView(premiumDivider())
+        appCard.addView(premiumRow("درباره Samen Pro", "نسخه ۹.۰ • Midnight Glass") { showAboutUsDialog() })
+        root.addView(appCard)
+
+        root.addView(premiumSectionTitle("گزارش زنده و عیب‌یابی"))
+        val logCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = SamenGlass.glass(this@MainActivity, 24)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val logToolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        logToolbar.addView(TextView(this).apply {
+            text = "رویدادهای سیستم"
+            textSize = 12f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        logToolbar.addView(smallChip("کپی", colAccent) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("SamenProLogs", logText.text.toString()))
+            Toast.makeText(this, "گزارش کپی شد", Toast.LENGTH_SHORT).show()
+        })
+        logToolbar.addView(smallChip("پاک کردن", colRed) { logText.text = "" })
+        logCard.addView(logToolbar)
+        logText = TextView(this).apply {
+            text = "Samen Pro 9.0 آماده است...\n"
+            textSize = 11f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }
+        val logScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(160))
+        }
+        logScroll.addView(logText)
+        logCard.addView(logScroll)
+        root.addView(logCard)
+
+        scroll.addView(root)
+        return scroll
+    }
+
+    private fun buildInCallOverlayV9(): LinearLayout {
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = SamenGlass.backdrop(this@MainActivity)
+            setPadding(dp(22), dp(26), dp(22), dp(26))
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            isClickable = true
+            isFocusable = true
+        }
+
+        val topStatusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SamenGlass.glass(this@MainActivity, 18, 0x16FFFFFF, 0x08FFFFFF)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(26) }
+        }
+        inCallQualityTv = TextView(this).apply {
+            text = "اتصال J2: آماده"
+            textSize = 11.5f
+            setTextColor(colGreen)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        inCallDuplexTv = TextView(this).apply {
+            text = "صدای شبکه"
+            textSize = 11.5f
+            setTextColor(SamenGlass.ACCENT_SOFT)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.END
+        }
+        topStatusRow.addView(inCallQualityTv)
+        topStatusRow.addView(inCallDuplexTv)
+        val minimizeChip = TextView(this).apply {
+            text = "⌄"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = SamenGlass.withRipple(SamenGlass.glass(this@MainActivity, 14, 0x1CFFFFFF, 0x0AFFFFFF), 0x33FFFFFF)
+            setPadding(dp(10), dp(1), dp(10), dp(1))
+            contentDescription = "کوچک کردن صفحه تماس و بازگشت به برنامه"
+            setOnClickListener { minimizeCallScreen() }
+        }
+        topStatusRow.addView(minimizeChip, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(8) })
+        overlay.addView(topStatusRow)
+
+        val avatarHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(126), dp(126))
+        }
+        avatarHolder.addView(View(this).apply {
+            background = SamenGlass.ring(this@MainActivity, 0x554C9AFF, 1)
+            layoutParams = FrameLayout.LayoutParams(dp(126), dp(126))
+        })
+        inCallAvatar = TextView(this).apply {
+            text = "📞"
+            textSize = 30f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = SamenGlass.glass(this@MainActivity, 60, 0x26FFFFFF, 0x0CFFFFFF, 0x33FFFFFF)
+            layoutParams = FrameLayout.LayoutParams(dp(104), dp(104), Gravity.CENTER)
+        }
+        avatarHolder.addView(inCallAvatar)
+        overlay.addView(avatarHolder)
+
+        inCallName = TextView(this).apply {
+            text = "مخاطب ناشناس"
+            textSize = 25f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, dp(4))
+        }
+        overlay.addView(inCallName)
+
+        inCallNumber = TextView(this).apply {
+            text = ""
+            textSize = 14f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.CENTER
+        }
+        overlay.addView(inCallNumber)
+
+        inCallStatus = TextView(this).apply {
+            text = "تماس ورودی از گوشی اول..."
+            textSize = 14f
+            setTextColor(SamenGlass.ACCENT_SOFT)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(18))
+        }
+        overlay.addView(inCallStatus)
+
+        val routeLabel = TextView(this).apply {
+            text = "مسیر خروجی صدا"
+            textSize = 10.5f
+            setTextColor(SamenGlass.TEXT_DIM)
+            letterSpacing = 0.06f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        }
+        overlay.addView(routeLabel)
+
+        val routeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = SamenGlass.glass(this@MainActivity, 20, 0x12FFFFFF, 0x06FFFFFF)
+            setPadding(dp(5), dp(5), dp(5), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(20) }
+        }
+        fun routeButton(label: String, route: Int): TextView = TextView(this).apply {
+            text = label
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(11), dp(6), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                setMargins(dp(2), 0, dp(2), 0)
+            }
+            setOnClickListener { applyInCallAudioRoute(route) }
+        }
+        btnInCallEarpiece = routeButton("گوشی", CallAudioRouter.ROUTE_EARPIECE)
+        btnInCallSpeaker = routeButton("بلندگو", CallAudioRouter.ROUTE_SPEAKER)
+        btnInCallBluetooth = routeButton("بلوتوث", CallAudioRouter.ROUTE_BLUETOOTH)
+        routeRow.addView(btnInCallEarpiece)
+        routeRow.addView(btnInCallSpeaker)
+        routeRow.addView(btnInCallBluetooth)
+        overlay.addView(routeRow)
+
+        val midRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(10))
+        }
+        btnInCallMute = circleActionBtn("میکروفون", colCard) {
+            toggleMicMute()
+        }
+        val btnAudioSync = circleActionBtn("صدای شبکه", colPurple) {
+            if (callAudioRouter == null) {
+                sendStartAudioCommandToHost()
+                startLocalAudioBridge()
+                Toast.makeText(this, "کانال صدای مکالمه فعال شد", Toast.LENGTH_SHORT).show()
+            } else {
+                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+                stopLocalAudioBridge()
+                Toast.makeText(this, "کانال صدای مکالمه متوقف شد", Toast.LENGTH_SHORT).show()
+            }
+        }
+        midRow.addView(btnInCallMute)
+        midRow.addView(btnAudioSync)
+        overlay.addView(midRow)
+
+        // ------- پنل تماس در انتظار (به سبکه iPhone) -------
+        inCallWaitingPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = SamenGlass.tinted(this@MainActivity, colAmber, 22, 0x2A)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        inCallWaitingPanel.addView(TextView(this).apply {
+            text = "⏳ تماس در انتظار"
+            textSize = 11.5f
+            setTextColor(colAmber)
+            setTypeface(null, Typeface.BOLD)
+        })
+        inCallWaitingName = TextView(this).apply {
+            text = ""
+            textSize = 18f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            setPadding(0, dp(3), 0, 0)
+        }
+        inCallWaitingNumber = TextView(this).apply {
+            text = ""
+            textSize = 12.5f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        inCallWaitingActive = TextView(this).apply {
+            text = ""
+            textSize = 11.5f
+            setTextColor(colGreen)
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        inCallWaitingPanel.addView(inCallWaitingName)
+        inCallWaitingPanel.addView(inCallWaitingNumber)
+        inCallWaitingPanel.addView(inCallWaitingActive)
+        val waitBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        fun waitBtn(label: String, color: Int, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = SamenGlass.withRipple(SamenGlass.solid(this@MainActivity, color, 14), 0x33FFFFFF)
+            setPadding(dp(4), dp(11), dp(4), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+        waitBtns.addView(waitBtn("انتظار و پاسخ", colGreen) {
+            ClientBridgeService.stopRingtone()
+            sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
+            SamenNotifier.cancelWaiting(this)
+            inCallWaitingPanel.visibility = View.GONE
+            inCallStatus.text = "در حال اتصال به تماس دوم..."
+        })
+        waitBtns.addView(waitBtn("رد تماس", colRed) {
+            sendEncryptedToHost(JSONObject().put("type", "CMD_REJECT_CALL").toString())
+            SamenNotifier.cancelWaiting(this)
+            inCallWaitingPanel.visibility = View.GONE
+            inCallStatus.text = "تماس دوم رد شد"
+        })
+        waitBtns.addView(waitBtn("پایان و پاسخ", colAmber) {
+            sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+            uiHandler.postDelayed({
+                sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
+                ClientBridgeService.stopRingtone()
+                SamenNotifier.cancelWaiting(this)
+                inCallWaitingPanel.visibility = View.GONE
+                inCallStatus.text = "در حال اتصال به تماس دوم..."
+            }, 1300L)
+        })
+        inCallWaitingPanel.addView(waitBtns)
+        overlay.addView(inCallWaitingPanel)
+
+        overlay.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) })
+
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        btnInCallAnswer = TextView(this).apply {
+            text = "پاسخ"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            gravity = Gravity.CENTER
+            background = SamenGlass.withRipple(SamenGlass.successFill(this@MainActivity, 22), 0x40FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(112), dp(60)).apply { setMargins(dp(5), 0, dp(5), 0) }
+            setOnClickListener {
+                ClientBridgeService.stopRingtone()
+                incomingRingSilenced = false
+                callSessionIncoming = false
+                sendEncryptedToHost(JSONObject().put("type", "CMD_ANSWER_CALL").toString())
+                if (!bluetoothHeadsetMode) {
+                    sendStartAudioCommandToHost()
+                    startLocalAudioBridge()
+                }
+                startCallTimer()
+                if (::inCallStatus.isInitialized) inCallStatus.setTextColor(SamenGlass.ACCENT_SOFT)
+                btnInCallAnswer.visibility = View.GONE
+                btnInCallRejectSms.visibility = View.GONE
+                refreshCallBar()
+            }
+        }
+        val btnEnd = TextView(this).apply {
+            text = "پایان تماس"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            gravity = Gravity.CENTER
+            background = SamenGlass.withRipple(SamenGlass.dangerFill(this@MainActivity, 22), 0x40FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(132), dp(60)).apply { setMargins(dp(5), 0, dp(5), 0) }
+            setOnClickListener {
+                ClientBridgeService.stopRingtone()
+                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+                hideInCallScreen()
+            }
+        }
+        btnInCallRejectSms = TextView(this).apply {
+            text = "رد + پیامک"
+            textSize = 13f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+            gravity = Gravity.CENTER
+            background = SamenGlass.withRipple(SamenGlass.tinted(this@MainActivity, colAmber, 22, 0x2A), 0x33FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(dp(112), dp(60)).apply { setMargins(dp(5), 0, dp(5), 0) }
+            setOnClickListener {
+                val targetNum = inCallNumber.text.toString().replace("\u2066", "").replace("\u2069", "").trim()
+                ClientBridgeService.stopRingtone()
+                sendEncryptedToHost(JSONObject().put("type", "CMD_END_CALL").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+                hideInCallScreen()
+                if (targetNum.isNotBlank()) showQuickRejectSmsDialog(targetNum)
+            }
+        }
+        bottomRow.addView(btnInCallAnswer)
+        bottomRow.addView(btnEnd)
+        bottomRow.addView(btnInCallRejectSms)
+        overlay.addView(bottomRow)
+
+        applyInCallAudioRoute(CallAudioRouter.ROUTE_EARPIECE)
+        return overlay
+    }
+
+    private fun showPremiumSettings() {
+        SettingsProManager.show(
+            activity = this,
+            isHostRole = (deviceRole == RoleOnboardingManager.ROLE_HOST),
+            isConnected = isConnected,
+            transportLabel = ClientBridgeService.activeTransport,
+            bluetoothHeadsetMode = bluetoothHeadsetMode,
+            echoMode = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("echo_mode", CallAudioRouter.ECHO_AUTO),
+            autoSwitchEnabled = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("auto_switch_enabled", true),
+            sim1Label = sim1Label,
+            sim2Label = sim2Label,
+            onToggleAudioMode = {
+                bluetoothHeadsetMode = !bluetoothHeadsetMode
+                getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                    .putBoolean("bt_headset_mode", bluetoothHeadsetMode)
+                    .putBoolean("direct_wifi_voice_v96", !bluetoothHeadsetMode).apply()
+                Toast.makeText(this, if (bluetoothHeadsetMode) "حالت هندزفری بلوتوث فعال شد" else "حالت مکالمه روی شبکه فعال شد", Toast.LENGTH_SHORT).show()
+            },
+            onCycleEchoMode = {
+                val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                val next = (prefs.getInt("echo_mode", CallAudioRouter.ECHO_AUTO) + 1) % 3
+                prefs.edit().putInt("echo_mode", next).apply()
+                val msg = when (next) {
+                    CallAudioRouter.ECHO_STRONG -> "حذف اکو: قوی"
+                    CallAudioRouter.ECHO_OFF -> "حذف اکو: خاموش"
+                    else -> "حذف اکو: خودکار"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            },
+            onFindHost = {
+                if (isConnected) {
+                    sendEncryptedToHost(JSONObject().put("type", "CMD_FIND_HOST").toString())
+                    Toast.makeText(this, "زنگ هشدار گوشی اول فعال شد", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "ابتدا به گوشی اول متصل شوید", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSyncAll = {
+                sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_SMS").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+                sendEncryptedToHost(JSONObject().put("type", "CMD_SYNC_CONTACTS").toString())
+            },
+            onOpenQr = {
+                if (deviceRole == RoleOnboardingManager.ROLE_HOST) {
+                    QuickPairQrManager.showHostQrDialog(this)
+                } else {
+                    QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
+                        if (ip.isNotBlank()) connectToHost(ip) else if (bt.isNotBlank()) connectToHostBluetooth(bt, "Host")
+                    }
+                }
+            },
+            onOpenConnectionPicker = { showConnectionCenter() },
+            onOpenSimPicker = { showSimPickerDialog() },
+            onToggleAutoSwitch = { toggleAutoSwitchSetting() },
+            onRequestDefaultSms = { requestDefaultSmsRole() },
+            onRequestCallRedirection = { requestCallRedirectionRole() },
+            onRequestOverlay = { requestOverlayPerm() },
+            onManualDisconnect = {
+                userManuallyDisconnected = true
+                disconnectClient()
+                updateBadge("آفلاین", colRed)
+            },
+            onOpenAccessibility = {
+                try { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
+            },
+            onOpenNotificationAccess = {
+                try { startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: Exception) {}
+            },
+            onBackupExport = { exportSmsAndContactsBackup() },
+            onBatteryUnrestricted = { requestBatteryUnrestricted() },
+            onSwitchRole = {
+                roleManager.resetRole()
+                recreate()
+            },
+            onShowGuide = { showBeginnerGuideDialog() },
+            onShowAbout = { showAboutUsDialog() }
+        )
+    }
+
+    private fun showConnectionCenter() {
+        val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(18))
+            setBackground(SamenGlass.backdrop(this@MainActivity))
+        }
+
+        root.addView(TextView(this).apply {
+            text = "مدیریت اتصال"
+            textSize = 20f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+        })
+        root.addView(TextView(this).apply {
+            text = if (isHost) "این گوشی میزبان سیم‌کارت است و گوشی دوم به آن متصل می‌شود." else "اتصال امن به گوشی اول از طریق وای‌فای، هات‌اسپات یا بلوتوث."
+            textSize = 11.5f
+            setTextColor(SamenGlass.TEXT_DIM)
+            setPadding(0, dp(4), 0, dp(16))
+        })
+
+        val statusCard = premiumCard()
+        statusCard.addView(premiumRow(
+            if (isHost) "سرویس میزبان" else "گوشی اول (J2)",
+            when {
+                isHost -> "IP محلی: ${HostBridgeService.getLocalIpAddress()}"
+                isConnected -> "متصل از طریق ${ClientBridgeService.activeTransport} • ${connectedHostIp}"
+                else -> "در انتظار اتصال"
+            },
+            badge = when {
+                isHost -> if (HostBridgeService.isRunning) "فعال" else "خاموش"
+                isConnected -> "متصل"
+                else -> "آفلاین"
+            }
+        ))
+        statusCard.addView(premiumDivider())
+        statusCard.addView(premiumRow(
+            "این گوشی",
+            if (isHost) "نقش: میزبان سیم‌کارت" else "نقش: گوشی اصلی",
+            badge = if (isHost) "میزبان" else "کلاینت"
+        ))
+        root.addView(statusCard)
+
+        if (!isHost) {
+            root.addView(premiumSectionTitle("دستگاه‌های شناسایی‌شده"))
+            val hostsCard = premiumCard()
+            val hosts = discoveredHosts.values.toList()
+            if (hosts.isEmpty()) {
+                hostsCard.addView(premiumRow("دستگاهی پیدا نشد", "گوشی اول را روشن کنید یا با QR/IP دستی متصل شوید"))
+            } else {
+                hosts.forEachIndexed { index, host ->
+                    if (index > 0) hostsCard.addView(premiumDivider())
+                    hostsCard.addView(premiumRow(
+                        host.name,
+                        "وای‌فای • ${host.ip}",
+                        badge = "اتصال",
+                        accent = true
+                    ) { connectToHost(host.ip) })
+                }
+            }
+            root.addView(hostsCard)
+
+            val btDevices = BluetoothBridgeHelper.getPairedDevices(this)
+            if (btDevices.isNotEmpty()) {
+                root.addView(premiumSectionTitle("بلوتوث (جفت‌شده)"))
+                val btCard = premiumCard()
+                btDevices.forEachIndexed { index, d ->
+                    if (index > 0) btCard.addView(premiumDivider())
+                    btCard.addView(premiumRow(d.name, d.address, badge = "اتصال", accent = true) {
+                        connectToHostBluetooth(d.address, d.name)
+                    })
+                }
+                root.addView(btCard)
+            }
+
+            root.addView(premiumSectionTitle("روش‌های دیگر"))
+            val actionsCard = premiumCard()
+            actionsCard.addView(premiumRow("اسکن کد QR", "اتصال سریع با دوربین گوشی اصلی", accent = true) {
+                QuickPairQrManager.showClientScannerDialog(this) { ip, bt ->
+                    if (ip.isNotBlank()) connectToHost(ip) else if (bt.isNotBlank()) connectToHostBluetooth(bt, "Host")
+                }
+            })
+            actionsCard.addView(premiumDivider())
+            actionsCard.addView(premiumRow("ورود دستی IP", "مثلاً 192.168.43.1", accent = true) { showManualIpDialog() })
+            actionsCard.addView(premiumDivider())
+            actionsCard.addView(premiumRow("قطع اتصال", "توقف ارتباط پس‌زمینه تا اتصال بعدی") {
+                userManuallyDisconnected = true
+                disconnectClient()
+                updateBadge("آفلاین", colRed)
+            })
+            root.addView(actionsCard)
+        } else {
+            root.addView(premiumSectionTitle("اشتراک اتصال"))
+            val hostActions = premiumCard()
+            hostActions.addView(premiumRow("نمایش کد QR", "برای اسکن با دوربین گوشی دوم", accent = true) {
+                QuickPairQrManager.showHostQrDialog(this)
+            })
+            hostActions.addView(premiumDivider())
+            hostActions.addView(premiumRow("وضعیت سرویس", if (HostBridgeService.isRunning) "سرویس میزبان در حال اجراست" else "سرویس خاموش است"))
+            root.addView(hostActions)
+        }
+        scroll.addView(root)
+
+        val dlg = AlertDialog.Builder(this).setView(scroll).create()
+        dlg.setOnShowListener {
+            dlg.window?.setBackgroundDrawable(SamenGlass.glassPanel(this, 26))
+        }
+        dlg.show()
+        dlg.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.86f).toInt()
+        )
+        CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
+    }
+
+    private fun showCallWaitingPreview() {
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(20))
+            setBackground(SamenGlass.backdrop(this@MainActivity))
+        }
+        root.addView(TextView(this).apply {
+            text = "تماس پشت خطی"
+            textSize = 20f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+        })
+        root.addView(TextView(this).apply {
+            text = "پیش‌نمایش طراحی • هیچ عملکرد تماسی در این صفحه فعال نیست"
+            textSize = 11.5f
+            setTextColor(SamenGlass.WARNING)
+            setPadding(0, dp(4), 0, dp(16))
+        })
+
+        fun callCard(title: String, badge: String, badgeColor: Int, subtitle: String, actions: List<String>): LinearLayout {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = SamenGlass.glass(this@MainActivity, 24)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(14) }
+            }
+            val head = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            head.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                setTextColor(SamenGlass.TEXT)
+                setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            head.addView(TextView(this).apply {
+                text = badge
+                textSize = 10.5f
+                setTextColor(badgeColor)
+                setTypeface(null, Typeface.BOLD)
+                background = SamenGlass.tinted(this@MainActivity, badgeColor, 12, 0x22)
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+            })
+            card.addView(head)
+            card.addView(TextView(this).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(SamenGlass.TEXT_MUTED)
+                setPadding(0, dp(8), 0, dp(12))
+            })
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            actions.forEach { label ->
+                val chip = TextView(this).apply {
+                    text = label
+                    textSize = 10.5f
+                    gravity = Gravity.CENTER
+                    setTextColor(SamenGlass.TEXT_DIM)
+                    background = SamenGlass.glass(this@MainActivity, 14, 0x10FFFFFF, 0x06FFFFFF)
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                    alpha = 0.45f
+                    isEnabled = false
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(6)
+                    }
+                }
+                row.addView(chip)
+            }
+            card.addView(row)
+            return card
+        }
+
+        root.addView(callCard(
+            "تماس فعال",
+            "در حال مکالمه",
+            SamenGlass.SUCCESS,
+            "شماره محفوظ در گوشی اول • ۰۲:۱۴",
+            listOf("بی‌صدا", "بلندگو", "نگه‌داشتن", "پایان")
+        ))
+        root.addView(callCard(
+            "تماس در انتظار",
+            "به‌زودی",
+            SamenGlass.WARNING,
+            "شماره تماس دوم • پس از پیاده‌سازی منطق واقعی، شماره و نام مخاطب نمایش داده می‌شود",
+            listOf("پاسخ + نگه‌داشتن اولی", "رد تماس دوم", "جابه‌جایی", "پایان دومی")
+        ))
+
+        root.addView(TextView(this).apply {
+            text = "این صفحه فقط برای تأیید طراحی آماده شده است. دکمه‌ها غیرفعال‌اند و هیچ تماسی پاسخ داده یا قطع نمی‌شود تا منطق واقعی Call Waiting روی گوشی J2 پیاده و تأیید شود."
+            textSize = 11.5f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            setLineSpacing(dp(4).toFloat(), 1f)
+        })
+        scroll.addView(root)
+
+        val dlg = AlertDialog.Builder(this).setView(scroll).create()
+        dlg.setOnShowListener {
+            dlg.window?.setBackgroundDrawable(SamenGlass.glassPanel(this, 26))
+        }
+        dlg.show()
+        dlg.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.86f).toInt()
+        )
+        CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
     }
 }

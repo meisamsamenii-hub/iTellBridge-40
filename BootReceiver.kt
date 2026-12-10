@@ -14,12 +14,6 @@ class BootReceiver : BroadcastReceiver() {
         ) {
             return
         }
-        try {
-            if (!LicenseManager(context).isActivated()) return
-        } catch (_: Exception) {
-            return
-        }
-
         val prefs = context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
         val wasHost = prefs.getBoolean("was_host_running", false)
         val savedIp = prefs.getString("host_ip", "") ?: ""

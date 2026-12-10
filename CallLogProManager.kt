@@ -67,12 +67,12 @@ class CallLogProManager(
     private lateinit var subTabDialerBtn: TextView
     private var activeSubTab: Int = 0 // 0=سابقه تماس‌ها, 1=شماره‌گیر
 
-    private val colBg = Color.parseColor("#0B1120")
-    private val colCard = Color.parseColor("#162036")
-    private val colCyan = Color.parseColor("#38BDF8")
-    private val colEmerald = Color.parseColor("#10B981")
-    private val colRose = Color.parseColor("#F43F5E")
-    private val colMuted = Color.parseColor("#94A3B8")
+    private val colBg = Color.TRANSPARENT
+    private val colCard = SamenGlass.CARD
+    private val colCyan = SamenGlass.ACCENT
+    private val colEmerald = SamenGlass.SUCCESS
+    private val colRose = SamenGlass.DANGER
+    private val colMuted = SamenGlass.TEXT_MUTED
 
     fun buildRootView(): View {
         val root = LinearLayout(context).apply {
@@ -632,7 +632,7 @@ class CallLogProManager(
                     }
                 )
                 gravity = Gravity.CENTER
-                background = roundedBg(Color.parseColor("#0B1120"), 18)
+                background = SamenGlass.glass(context, 18)
                 layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
                 if (isSel) {
                     text = "✓"
@@ -703,9 +703,8 @@ class CallLogProManager(
 
     private fun visibleCalls(): List<CallItem> = if (onlyMissed) allCalls.filter { it.callType == 3 } else allCalls
 
-    private fun selectedRowBg(): GradientDrawable = GradientDrawable().apply {
-        setColor(Color.parseColor("#3338BDF8"))
-        cornerRadius = dp(16).toFloat()
+    private fun selectedRowBg(): GradientDrawable = SamenGlass.tinted(context, colCyan, 16, 0x26).apply {
+        setStroke(dp(1), 0x804C9AFF.toInt())
         setStroke(dp(1), colCyan)
     }
 
@@ -1018,6 +1017,7 @@ class CallLogProManager(
     }
 
     private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable {
+        if (color == colCard) return SamenGlass.glass(context, radiusDp)
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radiusDp).toFloat()

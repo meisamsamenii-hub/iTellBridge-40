@@ -28,6 +28,7 @@ import kotlin.math.abs
  */
 class SmsUiManager(
     private val context: Context,
+    private val isDark: Boolean = true,
     private val onSendSms: (to: String, body: String, simSlot: Int) -> Unit,
     private val onDial: (number: String) -> Unit,
     private val onDeleteSms: (address: String, timestamp: Long, body: String) -> Unit,
@@ -83,14 +84,14 @@ class SmsUiManager(
     private lateinit var simChipBtn: TextView
 
     // Theme Palette (Dark Navy Pro)
-    private val colBg = Color.parseColor("#0B1120")
-    private val colCard = Color.parseColor("#162036")
-    private val colIncomingBubble = Color.parseColor("#1E293B")
-    private val colOutgoingBubble = Color.parseColor("#0284C7")
-    private val colAccent = Color.parseColor("#38BDF8")
-    private val colGreen = Color.parseColor("#10B981")
-    private val colRed = Color.parseColor("#F43F5E")
-    private val colMuted = Color.parseColor("#94A3B8")
+    private val colBg = Color.TRANSPARENT
+    private val colCard = if (isDark) SamenGlass.CARD else ThemeManager.Light.CARD
+    private val colIncomingBubble = if (isDark) SamenGlass.CARD_HIGH else ThemeManager.Light.CARD_HIGH
+    private val colOutgoingBubble = if (isDark) SamenGlass.ACCENT_DEEP else ThemeManager.Light.ACCENT_DEEP
+    private val colAccent = if (isDark) SamenGlass.ACCENT else ThemeManager.Light.ACCENT
+    private val colGreen = if (isDark) SamenGlass.SUCCESS else ThemeManager.Light.SUCCESS
+    private val colRed = if (isDark) SamenGlass.DANGER else ThemeManager.Light.DANGER
+    private val colMuted = if (isDark) Color.parseColor("#94A3B8") else ThemeManager.Light.TEXT_MUTED
 
     fun buildRootView(): View {
         rootContainer = FrameLayout(context).apply {
@@ -154,12 +155,22 @@ class SmsUiManager(
             textSize = 13f
             setTextColor(Color.BLACK)
             setTypeface(null, Typeface.BOLD)
-            background = roundedBg(colAccent, 18)
+            background = SamenGlass.accentFill(context, 18)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { showNewMessageDialog() }
         }
 
+        val bulkSmsBtn = TextView(context).apply {
+            text = "👥 گروهی"
+            textSize = 12f
+            setTextColor(colAccent)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener { showBulkSmsDialog() }
+        }
+
         topBar.addView(title)
+        topBar.addView(bulkSmsBtn)
         topBar.addView(bulkDelBtn)
         topBar.addView(syncBtn)
         topBar.addView(newMsgBtn)
@@ -204,8 +215,8 @@ class SmsUiManager(
         fun updateSmsFilterChips() {
             filterViews.forEachIndexed { idx, tv ->
                 val active = (smsFilterMode == idx)
-                tv.background = roundedBg(if (active) colAccent else colCard, 12)
-                tv.setTextColor(if (active) Color.BLACK else Color.WHITE)
+                tv.background = if (active) SamenGlass.accentFill(context, 14) else roundedBg(colCard, 14)
+                tv.setTextColor(if (active) Color.WHITE else SamenGlass.TEXT_MUTED)
                 tv.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
             }
         }
@@ -261,8 +272,8 @@ class SmsUiManager(
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(colCard)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = SamenGlass.glass(context, 18, 0x14FFFFFF, 0x08FFFFFF)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
         val backBtn = TextView(context).apply {
@@ -342,7 +353,7 @@ class SmsUiManager(
         // Quick Reply Templates Bar (1-tap insert or instant send)
         val quickRepliesScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
-            setBackgroundColor(Color.parseColor("#0F172A"))
+            setBackgroundColor(Color.TRANSPARENT)
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         val quickRepliesRow = LinearLayout(context).apply {
@@ -416,7 +427,7 @@ class SmsUiManager(
         val composer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(colCard)
+            background = SamenGlass.glassPanel(context, 24)
             setPadding(dp(10), dp(8), dp(10), dp(10))
         }
 
@@ -611,7 +622,7 @@ class SmsUiManager(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = if (isSelThread) selectedBg(16) else roundedBg(if (unreadCount > 0) Color.parseColor("#1D3557") else colCard, 16)
+                background = if (isSelThread) selectedBg(16) else if (unreadCount > 0) SamenGlass.tinted(context, colAccent, 16, 0x22) else SamenGlass.glass(context, 16)
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -784,7 +795,7 @@ class SmsUiManager(
 
         val bubble = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = if (selectedMsgKeys.contains(msgKey(msg))) selectedBg(18) else roundedBg(if (msg.outgoing) colOutgoingBubble else colIncomingBubble, 18)
+            background = if (selectedMsgKeys.contains(msgKey(msg))) selectedBg(18) else if (msg.outgoing) SamenGlass.accentFill(context, 18) else SamenGlass.glass(context, 18)
             setPadding(dp(14), dp(10), dp(14), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1017,6 +1028,365 @@ class SmsUiManager(
             }
             .setNegativeButton("انصراف", null)
             .show()
+    }
+
+    // ==================== ارسال گروهی پیامک (چند مخاطب) ====================
+    private fun showBulkSmsDialog() {
+        val contacts = try {
+            searchContacts("").distinctBy { it.second }.take(400)
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        container.addView(TextView(context).apply {
+            text = "گیرنده را انتخاب کنید، یا نام/شماره را بنویسید و فاصله بزنید تا اضافه شود:"
+            textSize = 12.5f
+            setTextColor(colMuted)
+            setPadding(dp(4), 0, dp(4), dp(6))
+        })
+
+        val toInput = EditText(context).apply {
+            hint = "نام مخاطب یا شماره (مثلاً: علی ۰۹۱۲۳۴۵۶۷۸۹ ...)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(colMuted)
+            textSize = 14f
+            setSingleLine(true)
+            background = roundedBg(colCard, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        }
+        container.addView(toInput)
+
+        val suggBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        container.addView(suggBox)
+
+        val chipsBox = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        container.addView(chipsBox)
+
+        container.addView(TextView(context).apply {
+            text = "متن پیام:"
+            textSize = 12.5f
+            setTextColor(colMuted)
+            setPadding(dp(4), dp(10), dp(4), dp(6))
+        })
+
+        val msgInput = EditText(context).apply {
+            hint = "متن پیامک گروهی..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(colMuted)
+            minLines = 2
+            maxLines = 5
+            background = roundedBg(colCard, 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        container.addView(msgInput)
+
+        val countTv = TextView(context).apply {
+            text = "۰ گیرنده انتخاب شده"
+            textSize = 12f
+            setTextColor(colAccent)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(4), dp(10), dp(4), dp(4))
+        }
+        container.addView(countTv)
+
+        val allBtn = TextView(context).apply {
+            text = "انتخاب همه"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(colAccent)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+        }
+        container.addView(allBtn)
+
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(200)
+            )
+        }
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(list)
+        container.addView(scroll)
+
+        val selected = linkedMapOf<String, String>() // phone -> name
+        var selectAll = false
+        var refreshAll: () -> Unit = {}
+
+        fun updateCount() {
+            countTv.text = "${selected.size} گیرنده انتخاب شده"
+        }
+
+        fun refreshChips() {
+            chipsBox.removeAllViews()
+            if (selected.isEmpty()) {
+                chipsBox.visibility = View.GONE
+                return
+            }
+            chipsBox.visibility = View.VISIBLE
+            for ((phone, label) in selected.toList()) {
+                val chip = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = selectedBg(12)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                    setOnClickListener {
+                        selected.remove(phone)
+                        updateCount()
+                        refreshAll()
+                    }
+                }
+                chip.addView(TextView(context).apply {
+                    text = "✕"
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(colRed)
+                    setPadding(0, 0, dp(8), 0)
+                })
+                chip.addView(TextView(context).apply {
+                    text = if (label == phone) phone else "$label  •  $phone"
+                    textSize = 12.5f
+                    setTextColor(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                chipsBox.addView(chip)
+            }
+        }
+
+        fun refreshRows() {
+            list.removeAllViews()
+            if (contacts.isEmpty()) {
+                list.addView(TextView(context).apply {
+                    text = "مخاطبی ذخیره نشده است — شماره را در کادر بالا بنویسید و فاصله بزنید"
+                    textSize = 12.5f
+                    setTextColor(Color.GRAY)
+                    setPadding(dp(6), dp(12), dp(6), dp(12))
+                })
+                return
+            }
+            for ((name, phone) in contacts) {
+                val key = normalizePhone(phone)
+                val checked = selected.containsKey(key)
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                    setOnClickListener {
+                        if (selected.containsKey(key)) selected.remove(key) else selected[key] = name
+                        updateCount()
+                        refreshAll()
+                    }
+                }
+                row.addView(TextView(context).apply {
+                    text = if (checked) "☑" else "☐"
+                    textSize = 18f
+                    setTextColor(if (checked) colAccent else Color.GRAY)
+                    setPadding(0, 0, dp(8), 0)
+                })
+                row.addView(TextView(context).apply {
+                    text = name
+                    textSize = 13.5f
+                    setTextColor(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                row.addView(TextView(context).apply {
+                    text = "\u2066\u200E${phone.trim()}\u2069"
+                    textSize = 11.5f
+                    setTextColor(Color.GRAY)
+                })
+                list.addView(row)
+            }
+        }
+
+        fun addRecipient(phone: String, label: String) {
+            val key = normalizePhone(phone)
+            if (key.count { it.isDigit() } < 3) return
+            selected[key] = if (label.isBlank()) key else label
+            updateCount()
+            refreshAll()
+        }
+
+        fun commitToken(token: String) {
+            val t = token.trim()
+            if (t.isEmpty()) return
+            val match = try { searchContacts(t).firstOrNull() } catch (_: Exception) { null }
+            val digits = toLatinDigits(t).filter { it.isDigit() || it == '+' }
+            if (digits.count { it.isDigit() } >= 3) {
+                addRecipient(digits, if (match != null && t.any { ch -> ch.isDigit() }) match.first else digits)
+            } else if (match != null) {
+                addRecipient(match.second, match.first)
+            } else {
+                Toast.makeText(context, "مخاطب یا شماره پیدا نشد", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        fun renderSuggestions(q: String) {
+            suggBox.removeAllViews()
+            val query = q.trim()
+            if (query.isEmpty()) {
+                suggBox.visibility = View.GONE
+                return
+            }
+            suggBox.visibility = View.VISIBLE
+            val matches = try {
+                searchContacts(query).distinctBy { it.second }.take(6)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for ((name, phone) in matches) {
+                val key = normalizePhone(phone)
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutDirection = View.LAYOUT_DIRECTION_RTL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBg(colCard, 12)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                    setOnClickListener {
+                        if (selected.containsKey(key)) {
+                            Toast.makeText(context, "قبلاً اضافه شده است", Toast.LENGTH_SHORT).show()
+                        } else {
+                            addRecipient(phone, name)
+                        }
+                        toInput.setText("")
+                        renderSuggestions("")
+                    }
+                }
+                row.addView(TextView(context).apply {
+                    text = if (selected.containsKey(key)) "✓" else "＋"
+                    textSize = 14f
+                    setTextColor(colAccent)
+                    setPadding(0, 0, dp(8), 0)
+                })
+                row.addView(TextView(context).apply {
+                    text = name
+                    textSize = 13.5f
+                    setTextColor(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                row.addView(TextView(context).apply {
+                    text = "\u2066\u200E${phone.trim()}\u2069"
+                    textSize = 11.5f
+                    setTextColor(colMuted)
+                })
+                suggBox.addView(row)
+            }
+            val digits = toLatinDigits(query).filter { it.isDigit() || it == '+' }
+            val alreadyInContacts = matches.any { normalizePhone(it.second) == normalizePhone(digits) }
+            if (digits.count { it.isDigit() } >= 3 && !alreadyInContacts && !selected.containsKey(normalizePhone(digits))) {
+                val addRow = TextView(context).apply {
+                    text = "افزودن شماره جدید: \u2066\u200E$digits\u2069"
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(colGreen)
+                    background = roundedBg(colCard, 12)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { setMargins(0, dp(3), 0, dp(3)) }
+                    setOnClickListener {
+                        addRecipient(digits, digits)
+                        toInput.setText("")
+                        renderSuggestions("")
+                    }
+                }
+                suggBox.addView(addRow)
+            }
+        }
+
+        val separators = charArrayOf(' ', ',', ';', '\n', '\t', '،')
+
+        toInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val text = s?.toString() ?: ""
+                if (text.isNotEmpty() && separators.contains(text.last())) {
+                    commitToken(text.dropLast(1))
+                    toInput.setText("")
+                    renderSuggestions("")
+                    return
+                }
+                renderSuggestions(text)
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        toInput.setOnEditorActionListener { _, _, _ ->
+            val token = toInput.text.toString().trim()
+            if (token.isEmpty()) {
+                false
+            } else {
+                commitToken(token)
+                toInput.setText("")
+                renderSuggestions("")
+                true
+            }
+        }
+
+        allBtn.setOnClickListener {
+            selectAll = !selectAll
+            selected.clear()
+            if (selectAll) contacts.forEach { selected[normalizePhone(it.second)] = it.first }
+            allBtn.text = if (selectAll) "حذف انتخاب همه" else "انتخاب همه"
+            updateCount()
+            refreshAll()
+        }
+        refreshAll = {
+            refreshRows()
+            refreshChips()
+        }
+        refreshAll()
+
+        val dlg = android.app.AlertDialog.Builder(context)
+            .setTitle("ارسال گروهی پیامک")
+            .setView(container)
+            .setPositiveButton("ارسال", null)
+            .setNegativeButton("انصراف", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pending = toInput.text.toString().trim()
+                if (pending.isNotEmpty()) {
+                    commitToken(pending)
+                    toInput.setText("")
+                }
+                val body = msgInput.text.toString()
+                if (selected.isEmpty()) {
+                    Toast.makeText(context, "حداقل یک گیرنده انتخاب کنید", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (body.isBlank()) {
+                    Toast.makeText(context, "متن پیام خالی است", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                for (phone in selected.keys) onSendSms(phone, body, selectedSimSlot)
+                Toast.makeText(context, "${selected.size} پیامک به صف ارسال رفت", Toast.LENGTH_SHORT).show()
+                dlg.dismiss()
+            }
+        }
+        dlg.show()
     }
 
     // ==================== انتخاب چندتایی (نگه داشتن انگشت) ====================
@@ -1308,8 +1678,22 @@ class SmsUiManager(
         return "fz_${normalizePhone(address)}_${body.trim().hashCode()}"
     }
 
+    private fun toLatinDigits(raw: String): String {
+        val sb = StringBuilder()
+        for (ch in raw) {
+            sb.append(
+                when (ch) {
+                    in '۰'..'۹' -> ('0' + (ch - '۰'))
+                    in '٠'..'٩' -> ('0' + (ch - '٠'))
+                    else -> ch
+                }
+            )
+        }
+        return sb.toString()
+    }
+
     private fun normalizePhone(raw: String): String {
-        val digits = raw.filter { it.isDigit() }
+        val digits = toLatinDigits(raw).filter { it.isDigit() }
         return if (digits.length > 10) digits.takeLast(10) else digits.ifEmpty { raw }
     }
 
@@ -1322,7 +1706,7 @@ class SmsUiManager(
 
     private fun formatTime(ts: Long): String {
         if (ts <= 0L) return ""
-        return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ts))
+        return SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(ts))
     }
 
     private fun avatarColor(seed: String): Int {
@@ -1332,6 +1716,7 @@ class SmsUiManager(
     }
 
     private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable {
+        if (color == colCard) return SamenGlass.glass(context, radiusDp)
         return GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radiusDp).toFloat()

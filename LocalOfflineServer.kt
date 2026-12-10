@@ -12,7 +12,8 @@ import kotlin.concurrent.thread
 class LocalOfflineServer(
     private val port: Int = 8888,
     private val onClientConnected: (String) -> Unit,
-    private val onPacketReceived: (String, String) -> Unit
+    private val onPacketReceived: (String, String) -> Unit,
+    private val onLog: (String) -> Unit = {}
 ) {
     @Volatile private var isRunning = false
     private var serverSocket: ServerSocket? = null
@@ -25,7 +26,7 @@ class LocalOfflineServer(
             try {
                 serverSocket = ServerSocket().apply {
                     reuseAddress = true
-                    bind(InetSocketAddress(port))
+                    bind(InetSocketAddress(java.net.InetAddress.getByName("0.0.0.0"), port))
                 }
                 while (isRunning) {
                     val client: Socket = serverSocket!!.accept()
@@ -49,10 +50,13 @@ class LocalOfflineServer(
             while (reader.readLine().also { line = it } != null) {
                 line?.let { onPacketReceived(it, remoteIp) }
             }
-        } catch (_: Exception) {
+            onLog("client $remoteIp EOF (remote closed)")
+        } catch (e: Exception) {
+            onLog("client $remoteIp read ended: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             clients.remove(writer)
             try { socket.close() } catch (_: Exception) {}
+            onLog("client $remoteIp disconnected")
         }
     }
 
