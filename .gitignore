@@ -20,3 +20,6 @@ captures/
 # Node
 backend/node_modules/
 node_modules/
+
+# Admin activation panel holds the signing secret; keep it off the public repo.
+admin-panel/offline-activation.html

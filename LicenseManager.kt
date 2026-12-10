@@ -22,7 +22,7 @@ class LicenseManager(private val context: Context) {
 
         // کد فعال‌سازی آفلاین: پنل ادمین با همین کلید کد می‌سازد.
         // پنل را در اختیار دیگران نگذارید.
-        private const val OFFLINE_SECRET = "5bc443367ce61d099a61bbaba9582c4074bbf7e93b0bdf7c"
+        private const val OFFLINE_SECRET = "534581c8302850154274f32eba0aacd5ee30fcfa968b4a57"
         private const val OFFLINE_SALT = "SAMENPRO-ACT-V1"
 
         fun normalizeActivationInput(input: String): String =
