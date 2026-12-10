@@ -397,7 +397,7 @@ class MainActivity : AppCompatActivity() {
                     val label = currentTransportLabel()
                     updateBadge("● متصل • $label", colGreen)
                     if (::dashboardPro.isInitialized) {
-                        dashboardPro.updateConnectionState(true, label, "ارتباط امن با گوشی اول برقرار است ($ip) • $label")
+                        dashboardPro.updateConnectionState(true, label, "ارتباط امن با گوشی اول برقرار است ($ip) • $label", ip = ip)
                         dashboardPro.showSelfHealingAlert(null)
                     }
                 } else if (!ClientBridgeService.userManuallyDisconnected) {
@@ -574,6 +574,25 @@ class MainActivity : AppCompatActivity() {
             onOpenConnections = {
                 showConnectionCenter()
             },
+            onDisconnect = {
+                userManuallyDisconnected = true
+                disconnectClient()
+                updateBadge("● آفلاین", colRed)
+                if (::dashboardPro.isInitialized) {
+                    dashboardPro.updateConnectionState(false, "آفلاین", "اتصال به صورت دستی قطع شد")
+                }
+            },
+            onReconnect = {
+                val savedIp = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getString("host_ip", "") ?: ""
+                val target = connectedHostIp.removePrefix("BT:").ifBlank { savedIp }
+                userManuallyDisconnected = false
+                if (target.isNotBlank()) {
+                    connectToHost(target)
+                } else {
+                    showConnectionPickerDialog()
+                }
+            },
+            onOpenTab = { tab -> switchTab(tab) },
             onSyncAll = {
                 if (isConnected) {
                     sendEncryptedToHost(JSONObject().put("type", "CMD_PING").toString())
@@ -1533,7 +1552,15 @@ class MainActivity : AppCompatActivity() {
                     val label = currentTransportLabel()
                     updateBadge("● متصل • $label", colGreen)
                     if (::dashboardPro.isInitialized) {
-                        dashboardPro.updateConnectionState(true, label, "$model • اتصال از طریق $label • IP: $ip", op, bat)
+                        dashboardPro.updateConnectionState(
+                            true,
+                            label,
+                            "$model • اتصال از طریق $label • IP: $ip",
+                            op,
+                            bat,
+                            ip = ip,
+                            internet = dataOn || hotspotOn || btTetherOn
+                        )
                         dashboardPro.updateHostNetworkState(dataOn, hotspotOn, btTetherOn)
                         if (bat in 1..15) dashboardPro.showSelfHealingAlert("شارژ گوشی اول کم است ($bat%)")
                     }

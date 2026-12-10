@@ -37,25 +37,26 @@ import android.widget.TextView
  */
 object IOS27 {
 
-    // ---------- Dark palette (default) ----------
-    const val BG = 0xFF050609.toInt()
-    const val BG_NAVY = 0xFF080B12.toInt()
-    const val SURFACE = 0xFF0D1017.toInt()
-    const val CARD = 0xFF141821.toInt()
-    const val CARD_HIGH = 0xFF1C212C.toInt()
+    // ---------- Dark palette (default) — SIGNATURE LIQUID GLASS ----------
+    const val BG = 0xFF05070D.toInt()
+    const val BG_NAVY = 0xFF0B1220.toInt()
+    const val SURFACE = 0xFF101724.toInt()
+    const val CARD = 0xFF161C28.toInt()
+    const val CARD_HIGH = 0xFF252A35.toInt()
+    const val GLASS_SURFACE = 0xFF252A35.toInt()
     const val STROKE = 0x1FFFFFFF
     const val STROKE_SOFT = 0x12FFFFFF
 
-    const val ACCENT = 0xFF0A84FF.toInt()
-    const val ACCENT_DEEP = 0xFF0066D6.toInt()
-    const val ACCENT_SOFT = 0xFF6CB6FF.toInt()
-    const val SUCCESS = 0xFF30D158.toInt()
-    const val WARNING = 0xFFFF9F0A.toInt()
-    const val DANGER = 0xFFFF453A.toInt()
+    const val ACCENT = 0xFF1677F9.toInt()
+    const val ACCENT_DEEP = 0xFF0B57C2.toInt()
+    const val ACCENT_SOFT = 0xFF6FA9FF.toInt()
+    const val SUCCESS = 0xFF25D979.toInt()
+    const val WARNING = 0xFFFFB547.toInt()
+    const val DANGER = 0xFFFF5268.toInt()
 
-    const val TEXT = 0xFFF5F6F8.toInt()
-    const val TEXT_MUTED = 0xFFA7AEBA.toInt()
-    const val TEXT_DIM = 0xFF6E7683.toInt()
+    const val TEXT = 0xFFFFFFFF.toInt()
+    const val TEXT_MUTED = 0xFF9299A8.toInt()
+    const val TEXT_DIM = 0xFF646C7C.toInt()
 
     // ---------- Light palette ----------
     const val L_BG = 0xFFF2F3F7.toInt()
@@ -130,12 +131,12 @@ object IOS27 {
                 if (nowDark) {
                     base.shader = LinearGradient(
                         0f, 0f, w * 0.35f, h,
-                        intArrayOf(0xFF070A10.toInt(), 0xFF050608.toInt(), 0xFF0A0E16.toInt()),
+                        intArrayOf(0xFF0B1220.toInt(), 0xFF05070D.toInt(), 0xFF070C16.toInt()),
                         floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
                     )
                     glow.shader = RadialGradient(
                         w * 0.92f, h * 0.02f, w * 1.05f,
-                        intArrayOf(0x330A84FF, 0x00050609), null, Shader.TileMode.CLAMP
+                        intArrayOf(0x331677F9, 0x0005070D), null, Shader.TileMode.CLAMP
                     )
                 } else {
                     base.shader = LinearGradient(
@@ -145,7 +146,7 @@ object IOS27 {
                     )
                     glow.shader = RadialGradient(
                         w * 0.95f, 0f, w,
-                        intArrayOf(0x330A84FF, 0x00FFFFFF), null, Shader.TileMode.CLAMP
+                        intArrayOf(0x331677F9, 0x00FFFFFF), null, Shader.TileMode.CLAMP
                     )
                 }
             }
@@ -154,7 +155,7 @@ object IOS27 {
             if (dark) {
                 glow.shader = RadialGradient(
                     w * 0.02f, h * 0.95f, w * 0.8f,
-                    intArrayOf(0x1A30D158, 0x00050609), null, Shader.TileMode.CLAMP
+                    intArrayOf(0x1A25D979, 0x0005070D), null, Shader.TileMode.CLAMP
                 )
             } else {
                 glow.shader = RadialGradient(
@@ -280,8 +281,25 @@ object IOS27 {
     }
 
     // ---------- Motion ----------
+    /** 1 = standard motion, 0 = low power (J2 friendly). */
+    const val MOTION_STANDARD = 1
+    const val MOTION_LOW = 0
+    const val MOTION_PREF = "samen_motion"
+
+    fun motionMode(context: Context): Int =
+        context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            .getInt(MOTION_PREF, MOTION_STANDARD)
+
+    fun motionEnabled(context: Context): Boolean = motionMode(context) != MOTION_LOW
+
+    fun setMotionMode(context: Context, mode: Int) {
+        context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            .edit().putInt(MOTION_PREF, mode).apply()
+    }
+
     /** Light spring-like press feedback. No allocation after the first touch. */
     fun press(view: View) {
+        if (!motionEnabled(view.context)) return
         view.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90).start()
@@ -292,6 +310,11 @@ object IOS27 {
     }
 
     fun appear(view: View, delayMs: Long = 0L) {
+        if (!motionEnabled(view.context)) {
+            view.alpha = 1f
+            view.translationY = 0f
+            return
+        }
         view.alpha = 0f
         view.translationY = dp(view.context, 14).toFloat()
         view.animate().alpha(1f).translationY(0f).setStartDelay(delayMs).setDuration(240).start()
@@ -299,6 +322,7 @@ object IOS27 {
 
     /** Slow breathing ring used on incoming / outgoing call avatars. */
     fun pulse(view: View) {
+        if (!motionEnabled(view.context)) return
         view.animate().cancel()
         view.animate().scaleX(1.06f).scaleY(1.06f).setDuration(1100).withEndAction {
             view.animate().scaleX(1f).scaleY(1f).setDuration(1100).withEndAction {

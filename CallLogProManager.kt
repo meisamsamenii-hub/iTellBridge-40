@@ -92,10 +92,10 @@ class CallLogProManager(
             setPadding(dp(16), dp(14), dp(16), dp(8))
         }
         val title = TextView(context).apply {
-            text = "تماس‌ها و شماره‌گیر"
-            textSize = 20f
+            text = "تماس‌ها"
+            textSize = 26f
             setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
+            typeface = IOS27.fontTitle()
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val simPillBtn = TextView(context).apply {
@@ -143,9 +143,6 @@ class CallLogProManager(
             setOnClickListener { onRequestSync() }
         }
         topBar.addView(title)
-        topBar.addView(simPillBtn)
-        topBar.addView(bulkDelBtn)
-        topBar.addView(syncBtn)
         root.addView(topBar)
 
         // Sub-tab Switcher Bar: سابقه تماس‌ها | شماره‌گیر
@@ -176,7 +173,7 @@ class CallLogProManager(
         }
         subTabRow.addView(subTabHistoryBtn)
         subTabRow.addView(subTabDialerBtn)
-        root.addView(subTabRow)
+        // The dialer now lives in its own tab; this page is only call history.
         root.addView(buildSelectionBar())
 
         // Container 1: Dialer & USSD Section (Completely separate from Call Logs!)
@@ -429,7 +426,7 @@ class CallLogProManager(
         }
         t9Scroll.addView(t9ResultsContainer)
         dialerSectionLayout.addView(t9Scroll)
-        root.addView(dialerSectionLayout)
+        dialerSectionLayout.visibility = View.GONE
 
         // Container 2: Call History Section (Clean full-screen list)
         historySectionLayout = LinearLayout(context).apply {
@@ -468,7 +465,6 @@ class CallLogProManager(
         }
         filterRow.addView(filterAllBtn)
         filterRow.addView(filterMissedBtn)
-        historySectionLayout.addView(filterRow)
         updateFilterUi()
 
         // Scrollable Call Log List
@@ -607,7 +603,7 @@ class CallLogProManager(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8) }
-                setOnClickListener { if (selectionMode) toggleSelection(item) else onDial(item.number) }
+                setOnClickListener { if (selectionMode) toggleSelection(item) else showCallDetails(item) }
                 setOnLongClickListener {
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     if (!selectionMode) enterSelection(item) else toggleSelection(item)
@@ -948,6 +944,81 @@ class CallLogProManager(
             }
         }
         return wrapper
+    }
+
+    /** Tap on a call record: compact details sheet with redial and SMS. */
+    private fun showCallDetails(item: CallItem) {
+        val name = item.name.ifBlank { resolveContactName(item.number) ?: "" }
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(18), dp(22), dp(10))
+        }
+        box.addView(IOS27.avatar(context, name, item.number, 76))
+        if (name.isNotBlank()) {
+            box.addView(TextView(context).apply {
+                text = name
+                textSize = 18f
+                setTextColor(Color.WHITE)
+                typeface = IOS27.fontTitle()
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, dp(2))
+            })
+        }
+        box.addView(TextView(context).apply {
+            text = formatLtrPhone(item.number)
+            textSize = 14f
+            setTextColor(colCyan)
+            textDirection = View.TEXT_DIRECTION_LTR
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        val typeLabel = when (item.callType) {
+            2 -> "خروجی"
+            3 -> "بی‌پاسخ"
+            else -> "ورودی"
+        }
+        val durSec = (item.duration / 1000).coerceAtLeast(0)
+        box.addView(TextView(context).apply {
+            text = "$typeLabel  •  ${formatTime(item.date)}  •  ${durSec / 60}:${String.format(Locale.US, "%02d", durSec % 60)}"
+            textSize = 12f
+            setTextColor(colMuted)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(16))
+        })
+        val actions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun actionChip(label: String, color: Int, onClick: () -> Unit) = TextView(context).apply {
+            text = label
+            textSize = 13f
+            setTextColor(color)
+            typeface = IOS27.fontTitle()
+            gravity = Gravity.CENTER
+            background = IOS27.withRipple(IOS27.glass(context, 18), 0x26FFFFFF)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+            IOS27.press(this)
+        }
+        actions.addView(actionChip("تماس مجدد", colEmerald) { onDial(item.number) })
+        actions.addView(actionChip("پیامک", colCyan) { onSmsToNumber(item.number) })
+        box.addView(actions)
+        box.addView(TextView(context).apply {
+            text = "حذف این تماس"
+            textSize = 11.5f
+            setTextColor(colRose)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+            setOnClickListener { confirmDelete(item) }
+        })
+        android.app.AlertDialog.Builder(context)
+            .setView(box)
+            .setNegativeButton("بستن", null)
+            .show()
     }
 
     private fun confirmDelete(item: CallItem) {

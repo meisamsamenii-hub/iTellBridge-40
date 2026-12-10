@@ -2,7 +2,10 @@ package com.bridge.itell
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
+import android.os.Build
+import android.provider.Settings
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -357,6 +360,63 @@ object SettingsProManager {
                 )
             )
         }
+
+        // Appearance, motion and notifications work on both roles.
+        val isDarkNow = ThemeManager.isDark(activity)
+        val motionStandard = IOS27.motionEnabled(activity)
+        addCategory(
+            "🎨 نمایش، انیمیشن و اعلان‌ها",
+            listOf(
+                SettingRow(
+                    icon = if (isDarkNow) "🌙" else "☀️",
+                    title = "حالت نمایش",
+                    subtitle = "تم تاریک شیشه‌ای پیش‌فرض است؛ تم روشن هم پشتیبانی می‌شود",
+                    badgeText = if (isDarkNow) "تیره" else "روشن",
+                    badgeColor = colCyan,
+                    onClick = {
+                        ThemeManager.setMode(
+                            activity,
+                            if (isDarkNow) ThemeManager.MODE_LIGHT else ThemeManager.MODE_DARK
+                        )
+                        activity.recreate()
+                    }
+                ),
+                SettingRow(
+                    icon = "✨",
+                    title = "انیمیشن رابط کاربری",
+                    subtitle = "حالت کم‌مصرف برای Galaxy J2؛ حالت استاندارد برای S26 Ultra",
+                    badgeText = if (motionStandard) "استاندارد" else "کم‌مصرف",
+                    badgeColor = if (motionStandard) colEmerald else colAmber,
+                    onClick = {
+                        IOS27.setMotionMode(
+                            activity,
+                            if (motionStandard) IOS27.MOTION_LOW else IOS27.MOTION_STANDARD
+                        )
+                        activity.recreate()
+                    }
+                ),
+                SettingRow(
+                    icon = "🔔",
+                    title = "تنظیمات اعلان‌ها",
+                    subtitle = "کانال تماس ورودی، پیامک جدید و هشدارهای سیستم",
+                    badgeText = "سیستم",
+                    badgeColor = colCyan,
+                    onClick = {
+                        try {
+                            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                            } else {
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(android.net.Uri.parse("package:" + activity.packageName))
+                            }
+                            activity.startActivity(intent)
+                        } catch (_: Exception) {
+                        }
+                    }
+                )
+            )
+        )
 
         val systemRows = mutableListOf<SettingRow>()
         if (!isHostRole) {

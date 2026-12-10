@@ -53,7 +53,7 @@ object SamenGlass {
 
     // ---------- Backdrop ----------
     /** Deep gradient with two soft aurora glows — used as the root window background. */
-    fun backdrop(context: Context): Drawable = SamenBackdrop(context)
+    fun backdrop(context: Context): Drawable = IOS27.backdrop(context)
 
     class SamenBackdrop(private val context: Context) : Drawable() {
         private val basePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -111,22 +111,10 @@ object SamenGlass {
         topAlpha: Int = GLASS_TOP,
         bottomAlpha: Int = GLASS_BOTTOM,
         strokeAlpha: Int = 0x22FFFFFF
-    ): GradientDrawable = GradientDrawable().apply {
-        gradientType = GradientDrawable.LINEAR_GRADIENT
-        orientation = GradientDrawable.Orientation.TL_BR
-        colors = intArrayOf(topAlpha, bottomAlpha)
-        cornerRadius = dp(context, radiusDp).toFloat()
-        setStroke(maxOf(1, dp(context, 1)), strokeAlpha)
-    }
+    ): GradientDrawable = IOS27.glass(context, radiusDp, topAlpha, bottomAlpha, strokeAlpha)
 
     /** Slightly denser glass used for floating navigation / dialogs. */
-    fun glassPanel(context: Context, radiusDp: Int = 30): GradientDrawable = GradientDrawable().apply {
-        gradientType = GradientDrawable.LINEAR_GRADIENT
-        orientation = GradientDrawable.Orientation.TOP_BOTTOM
-        colors = intArrayOf(0xF2141822.toInt(), 0xF20A0D14.toInt())
-        cornerRadius = dp(context, radiusDp).toFloat()
-        setStroke(maxOf(1, dp(context, 1)), 0x26FFFFFF)
-    }
+    fun glassPanel(context: Context, radiusDp: Int = 30): GradientDrawable = IOS27.glassPanel(context, radiusDp)
 
     fun accentFill(context: Context, radiusDp: Int = 16): GradientDrawable = GradientDrawable().apply {
         gradientType = GradientDrawable.LINEAR_GRADIENT

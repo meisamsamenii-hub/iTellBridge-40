@@ -1,7 +1,9 @@
 package com.bridge.itell
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -27,7 +29,10 @@ class DashboardProManager(
     private val onToggleHostBtTether: (Boolean) -> Unit = {},
     private val onOpenSettingsMenu: () -> Unit,
     private val onOpenConnections: () -> Unit = {},
-    private val onSyncAll: () -> Unit = {}
+    private val onSyncAll: () -> Unit = {},
+    private val onDisconnect: () -> Unit = {},
+    private val onReconnect: () -> Unit = {},
+    private val onOpenTab: (Int) -> Unit = {}
 ) {
 
     private lateinit var statusDot: View
@@ -40,6 +45,25 @@ class DashboardProManager(
     private lateinit var latestOtpTv: TextView
     private lateinit var hostDeviceStateTv: TextView
     private lateinit var thisDeviceStateTv: TextView
+    private lateinit var linkFlow: LinkFlowView
+    private lateinit var metaIpTv: TextView
+    private lateinit var metaBatteryTv: TextView
+    private lateinit var metaNetTv: TextView
+    private lateinit var metaDurationTv: TextView
+    private lateinit var secondaryRow: LinearLayout
+    private lateinit var btnDisconnect: TextView
+    private lateinit var btnReconnect: TextView
+
+    private var connectedNow = false
+    private var sessionStartMs = 0L
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val sessionTicker = object : Runnable {
+        override fun run() {
+            if (!connectedNow || sessionStartMs <= 0L) return
+            updateDuration()
+            uiHandler.postDelayed(this, 1000)
+        }
+    }
 
     private var hostDataTileIcon: TextView? = null
     private var hostDataTileLabel: TextView? = null
@@ -223,40 +247,67 @@ class DashboardProManager(
         hero.addView(heroTop)
         hero.addView(statusTitleTv)
         hero.addView(statusSubTv)
-        hero.addView(statsRowTv)
-        hero.addView(alertBannerTv)
-        hero.addView(mainActionBtn)
-        root.addView(hero)
 
-        // ---------- Device cards ----------
-        root.addView(sectionHeader("دستگاه‌ها"))
-        val deviceRow = LinearLayout(context).apply {
+        // ---------- Two-device link panel (animated flow) ----------
+        val linkPanel = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(16), 0, dp(2))
         }
-
-        val thisCard = deviceCard(
-            title = "این گوشی",
-            subtitle = if (isHostRole) "میزبان سیم‌کارت" else "گوشی همراه (کلاینت)",
-            icon = if (isHostRole) "S" else "C",
+        val thisTile = linkDevice(
+            tag = if (isHostRole) "SIM HOST" else "CLIENT",
+            model = if (Build.MODEL.isNullOrBlank()) "این گوشی" else Build.MODEL,
+            role = if (isHostRole) "گوشی اول • میزبان" else "گوشی دوم",
             stateText = "فعال",
             stateColor = emerald
         )
-        thisDeviceStateTv = thisCard.second
-        val otherCard = deviceCard(
-            title = if (isHostRole) "گوشی دوم" else "گوشی اول",
-            subtitle = if (isHostRole) "کلاینت متصل" else "میزبان سیم‌کارت",
-            icon = if (isHostRole) "C" else "S",
+        thisDeviceStateTv = thisTile.second
+        linkFlow = LinkFlowView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(50), dp(78))
+        }
+        val otherTile = linkDevice(
+            tag = if (isHostRole) "CLIENT" else "SIM HOST",
+            model = if (isHostRole) "گوشی دوم" else "گوشی اول",
+            role = if (isHostRole) "کلاینت متصل" else "میزبان سیم‌کارت",
             stateText = "آفلاین",
             stateColor = muted
         )
-        hostDeviceStateTv = otherCard.second
-        deviceRow.addView(thisCard.first)
-        deviceRow.addView(otherCard.first)
-        root.addView(deviceRow)
+        hostDeviceStateTv = otherTile.second
+        linkPanel.addView(thisTile.first)
+        linkPanel.addView(linkFlow)
+        linkPanel.addView(otherTile.first)
+        hero.addView(linkPanel)
+
+        // ---------- Live link metadata ----------
+        val metaA = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        metaIpTv = metaCell(metaA, IOS27.Icon.WIFI, "IP دستگاه اول", "—")
+        metaBatteryTv = metaCell(metaA, IOS27.Icon.BATTERY, "باتری گوشی اول", "—")
+        val metaB = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        metaNetTv = metaCell(metaB, IOS27.Icon.WIFI, "اینترنت گوشی اول", "—")
+        metaDurationTv = metaCell(metaB, IOS27.Icon.CHECK, "مدت اتصال", "—")
+        hero.addView(metaA)
+        hero.addView(metaB)
+        hero.addView(statsRowTv)
+        hero.addView(alertBannerTv)
+        hero.addView(mainActionBtn)
+
+        secondaryRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        btnDisconnect = heroChip("قطع اتصال", rose, 0x1FF43F5E) { onDisconnect() }
+        btnReconnect = heroChip("اتصال مجدد", IOS27.ACCENT_SOFT, 0x221677F9) { onReconnect() }
+        secondaryRow.addView(btnDisconnect)
+        secondaryRow.addView(btnReconnect)
+        hero.addView(secondaryRow)
+        root.addView(hero)
 
         // ---------- Remote network tiles ----------
         if (!isHostRole) {
@@ -348,83 +399,193 @@ class DashboardProManager(
 
         // ---------- Quick actions ----------
         root.addView(sectionHeader("دسترسی سریع"))
-        val quickRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
+        val quickScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { bottomMargin = dp(16) }
         }
-        quickRow.addView(quickAction("همگام‌سازی", "پیامک، تماس و مخاطبین", IOS27.Icon.SMS) { onSyncAll() })
-        quickRow.addView(quickAction("اتصال", "وای‌فای، بلوتوث و QR", IOS27.Icon.DIALER) { onOpenConnections() })
-        quickRow.addView(quickAction("تنظیمات", "صدا، شبکه و ابزارها", IOS27.Icon.MORE) { onOpenSettingsMenu() })
-        root.addView(quickRow)
+        val quickRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        quickRow.addView(quickAction("تماس‌ها", "سابقه تماس", IOS27.Icon.CALLS) { onOpenTab(1) })
+        quickRow.addView(quickAction("شماره‌گیر", "تماس و USSD", IOS27.Icon.DIALER) { onOpenTab(2) })
+        quickRow.addView(quickAction("پیامک", "گفتگو و گروهی", IOS27.Icon.SMS) { onOpenTab(3) })
+        quickRow.addView(quickAction("مخاطبین", "همگام‌سازی و جستجو", IOS27.Icon.CONTACTS) { onOpenTab(4) })
+        quickRow.addView(quickAction("تنظیمات", "صدا، شبکه و نمایش", IOS27.Icon.MORE) { onOpenSettingsMenu() })
+        quickScroll.addView(quickRow)
+        root.addView(quickScroll)
 
         scroll.addView(root)
         return scroll
     }
 
-    /** کارت دستگاه با نشانگر وضعیت؛ خروجی: (کارت، متن وضعیت) */
-    private fun deviceCard(
-        title: String,
-        subtitle: String,
-        icon: String,
+    /** Compact device tile for the two-phone link card. */
+    private fun linkDevice(
+        tag: String,
+        model: String,
+        role: String,
         stateText: String,
         stateColor: Int
     ): Pair<LinearLayout, TextView> {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = IOS27.glass(context, 22)
-            setPadding(dp(14), dp(14), dp(14), dp(13))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = IOS27.glass(context, 20, 0x1FFFFFFF, 0x08FFFFFF)
+            setPadding(dp(8), dp(12), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val top = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        top.addView(TextView(context).apply {
-            text = icon
-            textSize = 13f
-            setTextColor(Color.WHITE)
+        card.addView(TextView(context).apply {
+            text = tag
+            textSize = 8.5f
+            setTextColor(IOS27.ACCENT_SOFT)
+            letterSpacing = 0.08f
             typeface = IOS27.fontTitle()
             gravity = Gravity.CENTER
-            background = IOS27.fill(context, 18)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
         })
-        val dot = View(context).apply {
-            background = IOS27.circle(context, stateColor)
-            layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginStart = dp(8) }
-        }
-        top.addView(dot)
-        card.addView(top)
+        card.addView(IOS27.avatar(context, model, model, 36).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            }
+        })
         card.addView(TextView(context).apply {
-            text = title
-            textSize = 13.5f
+            text = model
+            textSize = 11.5f
             setTextColor(textColor)
             typeface = IOS27.fontTitle()
-            setPadding(0, dp(10), 0, dp(2))
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(7), 0, 0)
         })
         card.addView(TextView(context).apply {
-            text = subtitle
-            textSize = 10.5f
+            text = role
+            textSize = 9.5f
             setTextColor(textDim)
+            gravity = Gravity.CENTER
             maxLines = 1
+            setPadding(0, dp(2), 0, 0)
         })
         val state = TextView(context).apply {
             text = stateText
-            textSize = 11f
+            textSize = 10f
             setTextColor(stateColor)
             typeface = IOS27.fontTitle()
+            gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, 0)
         }
         card.addView(state)
         return Pair(card, state)
     }
 
+    /** Small glass cell with icon, label and live value. */
+    private fun metaCell(parent: LinearLayout, icon: IOS27.Icon, label: String, value: String): TextView {
+        val cell = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = IOS27.glass(context, 14, 0x14FFFFFF, 0x06FFFFFF)
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        cell.addView(IOS27.icon(context, icon, 13, IOS27.dim(context)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(13), dp(13)).apply { marginEnd = dp(6) }
+        })
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(TextView(context).apply {
+            text = label
+            textSize = 8.5f
+            setTextColor(textDim)
+            maxLines = 1
+        })
+        val valueTv = TextView(context).apply {
+            text = value
+            textSize = 11.5f
+            setTextColor(textColor)
+            typeface = IOS27.fontTitle()
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        col.addView(valueTv)
+        cell.addView(col)
+        parent.addView(cell)
+        return valueTv
+    }
 
-    // ---------- Public state API (unchanged) ----------
+    /** Secondary action chip under the primary connect button. */
+    private fun heroChip(label: String, fg: Int, bgAlpha: Int, onClick: () -> Unit): TextView =
+        TextView(context).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(fg)
+            typeface = IOS27.fontTitle()
+            gravity = Gravity.CENTER
+            background = IOS27.withRipple(IOS27.tinted(context, fg, 16, bgAlpha), 0x26FFFFFF)
+            setPadding(dp(10), dp(11), dp(10), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+            IOS27.press(this)
+        }
+
+    /**
+     * Animated link between the two phone tiles. Three soft dots travel along a
+     * hairline when the session is live. Motion can be switched off globally
+     * (low power mode), and then the view stays static.
+     */
+    inner class LinkFlowView(context: Context) : View(context) {
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1).toFloat()
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private var phase = 0f
+        private var active = false
+        private val step = object : Runnable {
+            override fun run() {
+                if (!active || !IOS27.motionEnabled(context)) return
+                phase = (phase + 0.02f) % 1f
+                invalidate()
+                postDelayed(this, 40)
+            }
+        }
+
+        fun setActive(value: Boolean) {
+            if (active == value) return
+            active = value
+            removeCallbacks(step)
+            phase = 0f
+            if (active && IOS27.motionEnabled(context)) post(step)
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cy = height / 2f
+            val left = width * 0.12f
+            val right = width * 0.88f
+            linePaint.color = if (active) 0x551677F9 else 0x22FFFFFF
+            canvas.drawLine(left, cy, right, cy, linePaint)
+            if (active) {
+                for (i in 0..2) {
+                    val t = (phase + i / 3f) % 1f
+                    val x = left + (right - left) * t
+                    dotPaint.color = if (i == 0) IOS27.SUCCESS else IOS27.ACCENT_SOFT
+                    canvas.drawCircle(x, cy, dp(2.5f.toInt()).toFloat(), dotPaint)
+                }
+            } else {
+                dotPaint.color = 0x44FFFFFF
+                canvas.drawCircle((left + right) / 2f, cy, dp(2).toFloat(), dotPaint)
+            }
+        }
+    }
+
+
+    // ---------- Public state API ----------
     fun updateHostNetworkState(
         dataEnabled: Boolean,
         hotspotEnabled: Boolean,
@@ -433,6 +594,16 @@ class DashboardProManager(
         isHostDataOn = dataEnabled
         isHostHotspotOn = hotspotEnabled
         isHostBtTetherOn = btTetherEnabled
+
+        if (::metaNetTv.isInitialized) {
+            metaNetTv.text = when {
+                dataEnabled -> "اینترنت روشن"
+                hotspotEnabled -> "هات‌اسپات روشن"
+                btTetherEnabled -> "بلوتوث روشن"
+                else -> "خاموش"
+            }
+            metaNetTv.setTextColor(if (dataEnabled || hotspotEnabled || btTetherEnabled) emerald else muted)
+        }
 
         hostDataTileIcon?.text = if (dataEnabled) "روشن" else "خاموش"
         hostDataTileIcon?.setTextColor(if (dataEnabled) emerald else rose)
@@ -452,8 +623,11 @@ class DashboardProManager(
         transportLabel: String,
         subtitle: String,
         operatorName: String = "-",
-        battery: Int = -1
+        battery: Int = -1,
+        ip: String = "",
+        internet: Boolean? = null
     ) {
+        connectedNow = connected
         statusDot.background = SamenGlass.ring(context, if (connected) emerald else rose, 2)
         statusTitleTv.text = if (connected) "متصل و آماده" else if (isHostRole) "سرویس متوقف" else "در حال جستجوی خودکار..."
         transportBadgeTv.text = transportLabel
@@ -462,11 +636,54 @@ class DashboardProManager(
             hostDeviceStateTv.text = if (connected) "متصل" else "آفلاین"
             hostDeviceStateTv.setTextColor(if (connected) emerald else muted)
         }
+        if (::linkFlow.isInitialized) linkFlow.setActive(connected)
+        if (::metaIpTv.isInitialized) {
+            metaIpTv.text = ip.ifBlank { "—" }
+            metaBatteryTv.text = if (battery >= 0) "$battery%" else "—"
+            metaBatteryTv.setTextColor(if (battery in 0..20) amber else textColor)
+            metaNetTv.text = when (internet) {
+                true -> "متصل"
+                false -> "قطع"
+                null -> if (connected) "نامشخص" else "—"
+            }
+            metaNetTv.setTextColor(if (internet == false) rose else if (internet == true) emerald else muted)
+        }
+        if (connected) {
+            if (sessionStartMs <= 0L) {
+                sessionStartMs = System.currentTimeMillis()
+                uiHandler.removeCallbacks(sessionTicker)
+                uiHandler.post(sessionTicker)
+            }
+            updateDuration()
+        } else {
+            sessionStartMs = 0L
+            uiHandler.removeCallbacks(sessionTicker)
+            if (::metaDurationTv.isInitialized) metaDurationTv.text = "—"
+        }
+        if (::secondaryRow.isInitialized) {
+            secondaryRow.visibility = View.VISIBLE
+            btnDisconnect.visibility = if (connected) View.VISIBLE else View.GONE
+            btnReconnect.visibility = if (connected) View.GONE else View.VISIBLE
+        }
         if (connected && battery >= 0) {
             statsRowTv.text = "اپراتور: $operatorName   •   باتری گوشی اول: $battery%"
             statsRowTv.visibility = View.VISIBLE
         } else {
             statsRowTv.visibility = View.GONE
+        }
+    }
+
+    private fun updateDuration() {
+        if (!::metaDurationTv.isInitialized) return
+        if (sessionStartMs <= 0L) {
+            metaDurationTv.text = "—"
+            return
+        }
+        val sec = ((System.currentTimeMillis() - sessionStartMs) / 1000).coerceAtLeast(0)
+        metaDurationTv.text = if (sec >= 3600) {
+            String.format(java.util.Locale.US, "%d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
+        } else {
+            String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60)
         }
     }
 
@@ -578,8 +795,8 @@ class DashboardProManager(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = IOS27.withRipple(IOS27.glass(context, 22))
-            setPadding(dp(13), dp(13), dp(13), dp(13))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(8)
             }
             setOnClickListener { onClick() }
