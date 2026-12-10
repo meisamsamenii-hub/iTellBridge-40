@@ -107,6 +107,8 @@ class DownlinkCapture(
         private set
 
     @Volatile private var running = false
+    @Volatile var lastHelperDiagnostic: String = ""
+    @Volatile var lastProbePeak: Int = 0
     @Volatile private var currentSource: Source? = null
     private var worker: Thread? = null
     private val queue = ArrayBlockingQueue<ByteArray>(16)
@@ -151,11 +153,12 @@ class DownlinkCapture(
 
     // ------------------------------------------------------------------ pump
 
-    private data class Cand(val label: String, val source: Int, val viaRoot: Boolean)
+    private data class Cand(val label: String, val source: Int, val viaRoot: Boolean, val viaAlsa: Boolean = false)
 
     private fun candidates(): List<Cand> {
         val list = ArrayList<Cand>(4)
         if (hasRoot()) {
+            list += Cand("ALSA voice call PCM (Root)", 0, true, true)
             list += Cand("VOICE_DOWNLINK (Root)", 3, true)   // MediaRecorder.AudioSource.VOICE_DOWNLINK
             list += Cand("VOICE_CALL (Root)", 4, true)       // هر دو جهت
             list += Cand("VOICE_UPLINK (Root)", 2, true)     // فقط صدای مودم
@@ -165,6 +168,7 @@ class DownlinkCapture(
     }
 
     private fun pump() {
+        lastProbePeak = 0
         var attempt = 0
         while (running) {
             attempt++
@@ -175,7 +179,14 @@ class DownlinkCapture(
                 if (!running) break
                 state(if (attempt == 1) "در حال آزمون: ${cand.label}" else "تلاش مجدد: ${cand.label}")
                 val src = openCandidate(cand) ?: continue
-                if (probe(src)) {
+                val probeOk = probe(src)
+                if (src is HelperSource) {
+                    lastHelperDiagnostic = (src.failure ?: if (probeOk) "READY, سیگنال دارد" else "READY ولی سکوت (peak=${lastProbePeak})")
+                }
+                if (src is AlsaSource) {
+                    lastHelperDiagnostic = (src.failure ?: if (probeOk) "ALSA READY, سیگنال دارد" else "ALSA READY ولی سکوت (peak=${lastProbePeak})")
+                }
+                if (probeOk) {
                     active = src
                     activeCand = cand
                     break
@@ -202,7 +213,7 @@ class DownlinkCapture(
             }
 
             currentSource = active
-            isRealDownlink = activeCand?.viaRoot == true
+            isRealDownlink = activeCand?.viaRoot == true || activeCand?.viaAlsa == true
             state(
                 if (isRealDownlink) "فعال: ${activeCand?.label}"
                 else "فعال (جایگزین): ${activeCand?.label}"
@@ -218,9 +229,24 @@ class DownlinkCapture(
     }
 
     private fun openCandidate(c: Cand): Source? {
-        val src: Source = if (c.viaRoot) HelperSource(c.source, c.label) else LocalSource(c.source, c.label)
-        val opened = if (src is HelperSource) src.open() else (src as LocalSource).open()
+        val src: Source = when {
+            c.viaAlsa -> AlsaSource()
+            c.viaRoot -> HelperSource(c.source, c.label)
+            else -> LocalSource(c.source, c.label)
+        }
+        val opened = when (src) {
+            is AlsaSource -> src.open()
+            is HelperSource -> src.open()
+            is LocalSource -> src.open()
+            else -> false
+        }
         if (!opened) {
+            if (src is HelperSource) {
+                lastHelperDiagnostic = src.failure ?: "Helper باز نشد (READY نرسید)"
+            }
+            if (src is AlsaSource) {
+                lastHelperDiagnostic = src.failure ?: "ALSA باز نشد"
+            }
             try { src.close() } catch (_: Throwable) {}
             return null
         }
@@ -234,7 +260,9 @@ class DownlinkCapture(
         while (running && SystemClock.elapsedRealtime() < deadline) {
             val n = src.read(buf)
             if (n <= 0) return false
-            if (peakOf(buf, n) > 0) return true
+            val p = peakOf(buf, n)
+            if (p > lastProbePeak) lastProbePeak = p
+            if (p > 0) return true
         }
         return false
     }
@@ -301,7 +329,7 @@ class DownlinkCapture(
         private var proc: Process? = null
         private var stdout: InputStream? = null
         @Volatile private var ready = false
-        @Volatile private var failure: String? = null
+        @Volatile var failure: String? = null
         @Volatile private var stderrThread: Thread? = null
 
         fun open(): Boolean {
@@ -340,6 +368,82 @@ class DownlinkCapture(
                 }
                 false
             } catch (_: Throwable) {
+                false
+            }
+        }
+
+        override fun read(buf: ByteArray): Int {
+            val input = stdout ?: return -1
+            return try {
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n <= 0) {
+                        if (total == 0) return -1
+                        break
+                    }
+                    total += n
+                }
+                total
+            } catch (_: Throwable) {
+                -1
+            }
+        }
+
+        override fun close() {
+            try { stdout?.close() } catch (_: Throwable) {}
+            try { proc?.destroy() } catch (_: Throwable) {}
+            try {
+                val p = proc
+                if (p != null && p.isAlive) {
+                    p.waitFor(300, TimeUnit.MILLISECONDS)
+                    if (p.isAlive) p.destroy()
+                }
+            } catch (_: Throwable) {}
+            stdout = null
+            proc = null
+        }
+    }
+
+    /** ضبط از PCM تماس ALSA (Exynos): tinycap روی hw:0,2. */
+    private inner class AlsaSource : Source {
+        private var proc: Process? = null
+        private var stdout: InputStream? = null
+        @Volatile private var ready = false
+        @Volatile var failure: String? = null
+        @Volatile private var stderrThread: Thread? = null
+
+        fun open(): Boolean {
+            val bin = "/data/local/tmp/tinycap"
+            // tinycap به stdout فقط وقتی نام فایل "--" باشد می‌نویسد، اما آنگاه گزینه‌ها نادیده گرفته می‌شوند.
+            // پس از /dev/stdout استفاده می‌کنیم تا گزینه‌های کارت/دستگاه هم اعمال شوند.
+            val cmd = "$bin /dev/stdout -D 0 -d 2 -c 1 -r $RATE -b 16 -p 320 -n 4"
+            return try {
+                val p = ProcessBuilder("su", "-c", cmd).start()
+                proc = p
+                stdout = p.inputStream
+                stderrThread = thread(name = "SamenAlsaCapErr", isDaemon = true) {
+                    try {
+                        val reader = BufferedReader(InputStreamReader(p.errorStream))
+                        var line = reader.readLine()
+                        while (line != null) {
+                            if (line.contains("fail", true) || line.contains("error", true) || line.contains("unable", true)) {
+                                failure = line
+                            }
+                            line = reader.readLine()
+                        }
+                    } catch (_: Throwable) {}
+                }
+                Thread.sleep(300)
+                if (!p.isAlive) {
+                    failure = failure ?: "فرآیند tinycap خارج شد"
+                    false
+                } else {
+                    ready = true
+                    true
+                }
+            } catch (t: Throwable) {
+                failure = "${t.javaClass.simpleName}: ${t.message}"
                 false
             }
         }

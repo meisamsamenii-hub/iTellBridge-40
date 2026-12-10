@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { query } from '../db.js';
 import { requireAdmin, requireDevice, signDeviceToken } from '../auth.js';
 import { audit, ok, fail, addMonths } from '../utils.js';
-import { loadCustomer, sendWebhook } from '../webhooks.js';
+import { loadCustomer, sendWebhook, WEBHOOK_EVENTS } from '../webhooks.js';
 
 const router = new Hono();
 
@@ -93,7 +93,7 @@ router.post('/:id/suspend', requireAdmin(), async (c) => {
     await query(c.env, "UPDATE devices SET status='suspended' WHERE id=$1", [lic.rows[0].primary_device_id]);
     await query(c.env, `INSERT INTO license_events (license_id, event_type, actor, reason) VALUES ($1,'suspended',$2,$3)`, [id, c.get('admin').username, reason || null]);
     await audit(c.env, c.get('admin').sub, 'suspend_license', 'license', id, { reason }, clientIp(c));
-    await sendWebhook(c.env, 'license.suspended', await loadCustomer(c.env, lic.rows[0].customer_id), {
+    await sendWebhook(c.env, WEBHOOK_EVENTS.licenseSuspended, await loadCustomer(c.env, lic.rows[0].customer_id), {
       licenseId: id,
       reason: reason || null,
     });
@@ -113,7 +113,7 @@ router.post('/:id/revoke', requireAdmin(), async (c) => {
     await query(c.env, "UPDATE devices SET status='revoked' WHERE id=$1", [lic.rows[0].primary_device_id]);
     await query(c.env, `INSERT INTO license_events (license_id, event_type, actor, reason) VALUES ($1,'revoked',$2,$3)`, [id, c.get('admin').username, reason || null]);
     await audit(c.env, c.get('admin').sub, 'revoke_license', 'license', id, { reason }, clientIp(c));
-    await sendWebhook(c.env, 'license.revoked', await loadCustomer(c.env, lic.rows[0].customer_id), {
+    await sendWebhook(c.env, WEBHOOK_EVENTS.licenseRevoked, await loadCustomer(c.env, lic.rows[0].customer_id), {
       licenseId: id,
       reason: reason || null,
     });
@@ -167,7 +167,7 @@ router.post('/:id/renew', requireAdmin(), async (c) => {
     await query(c.env, `INSERT INTO license_events (license_id, event_type, actor, metadata) VALUES ($1,'renewed',$2,$3)`,
       [id, c.get('admin').username, JSON.stringify({ months, isPermanent, fromExpiry, customEnd })]);
     await audit(c.env, c.get('admin').sub, 'renew_license', 'license', id, { oldEnds, newEnds }, clientIp(c));
-    await sendWebhook(c.env, 'license.renewed', await loadCustomer(c.env, lic.rows[0].customer_id), {
+    await sendWebhook(c.env, WEBHOOK_EVENTS.licenseRenewed, await loadCustomer(c.env, lic.rows[0].customer_id), {
       licenseId: id,
       previousEndsAt: oldEnds,
       endsAt: newEnds,

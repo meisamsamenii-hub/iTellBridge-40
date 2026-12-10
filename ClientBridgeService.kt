@@ -406,6 +406,7 @@ class ClientBridgeService : Service() {
             sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_SMS").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+            sendBtHeadsetModeToHost()
 
             val reader = BufferedReader(InputStreamReader(sock.inputStream))
             while (true) {
@@ -586,6 +587,7 @@ class ClientBridgeService : Service() {
             sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_SMS").toString())
             sendEncryptedInternal(JSONObject().put("type", "CMD_SYNC_CALLLOG").toString())
+            sendBtHeadsetModeToHost()
 
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
             while (true) {
@@ -903,6 +905,15 @@ class ClientBridgeService : Service() {
             clientWriter?.println(encrypted)
         } catch (_: Exception) {
         }
+    }
+
+    /** اعلام حالت هندزفری به گوشی اول تا مسیر صوتی درست انتخاب شود. */
+    private fun sendBtHeadsetModeToHost() {
+        val headsetMode = !getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            .getBoolean("direct_wifi_voice_v96", true)
+        sendEncryptedInternal(
+            JSONObject().put("type", "CMD_SET_BT_HEADSET_MODE").put("enabled", headsetMode).toString()
+        )
     }
 
     private fun disconnectSocket() {

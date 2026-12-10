@@ -15,6 +15,14 @@ import { query } from './db.js';
  * before.
  */
 
+/** Event types this server sends. Keep in sync with the Svix event catalog. */
+export const WEBHOOK_EVENTS = Object.freeze({
+  licenseCreated: 'license.created',
+  licenseRenewed: 'license.renewed',
+  licenseSuspended: 'license.suspended',
+  licenseRevoked: 'license.revoked',
+});
+
 let cachedClient = null;
 let cachedKey = null;
 

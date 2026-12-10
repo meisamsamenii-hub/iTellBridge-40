@@ -69,7 +69,8 @@
   </div>
 
   <script>
-    const SECRET_SALT = "ITB_PRO_SAMENI_2026_SECRET_KEY_9941";
+    const OFFLINE_SALT = "SAMENPRO-ACT-V1";
+    const OFFLINE_SECRET = "534581c8302850154274f32eba0aacd5ee30fcfa968b4a57";
     let state = JSON.parse(localStorage.getItem("itb_admin_state") || '{"approved":[],"revoked":[]}');
     let lastSha = null;
 
@@ -89,7 +90,8 @@
     }
 
     async function computeKey(devId) {
-      const h = await sha256Hex(devId.trim().toUpperCase() + "|" + SECRET_SALT);
+      const canonical = OFFLINE_SALT + "|" + OFFLINE_SECRET + "|" + devId.trim().toUpperCase();
+      const h = await sha256Hex(canonical);
       return h.substring(0, 5) + "-" + h.substring(5, 10);
     }
 

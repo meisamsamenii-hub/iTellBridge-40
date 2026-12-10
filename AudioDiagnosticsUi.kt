@@ -147,6 +147,15 @@ object AudioDiagnosticsUi {
             }.start()
         })
 
+        buttonRow.addView(chip(ctx, "تشخیص Uplink", SamenGlass.ACCENT_SOFT) {
+            val r = CallAudioRouter.lastActiveRouter
+            if (r == null) {
+                append("هیچ تماس فعالی نیست. ابتدا تماس بگیرید، سپس این گزینه را بزنید.")
+            } else {
+                append(r.audioDiagnosticSnapshot())
+            }
+        })
+
         buttonRow.addView(chip(ctx, "کپی", SamenGlass.TEXT_DIM) {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("SamenAudioDiag", buffer.toString()))
@@ -272,8 +281,27 @@ object AudioDiagnosticsUi {
             out("Root در دسترس نیست؛ بخش HAL/میکسر رد شد. (روی J2 باید SuperSU اجازه بدهد)")
             return
         }
-        out("-- tinymix (نام کنترل‌های واقعی میکسر) --")
+        out("-- tinymix (جستجوی مسیرها) --")
+        out(
+            runSu(
+                "command -v tinymix 2>&1; " +
+                    "for p in /system/bin/tinymix /system/xbin/tinymix /vendor/bin/tinymix /sbin/tinymix /data/local/tmp/tinymix; do " +
+                    "if [ -e \"\$p\" ]; then echo \"FOUND: \$p\"; ls -l \"\$p\"; fi; done; " +
+                    "echo '--find--'; find / -name 'tinymix' 2>/dev/null | head; " +
+                    "echo '--tiny*--'; find / -name 'tiny*' -type f 2>/dev/null | head",
+                12000
+            ).take(4000)
+        )
+        out("-- tinymix (اجرا اگر موجود باشد) --")
         out(runSu("tinymix 2>&1 || echo '(tinymix موجود نیست)'", 8000).take(4000))
+        out("-- amixer / ابزارهای tiny --")
+        out(
+            runSu(
+                "command -v amixer 2>&1; command -v tinyplay 2>&1; command -v tinycap 2>&1; command -v tinypcminfo 2>&1; " +
+                    "ls /system/bin 2>/dev/null | grep -iE 'tiny|amixer|alsamixer'",
+                6000
+            ).take(2000)
+        )
         out("-- ALSA / PCM --")
         out(runSu("cat /proc/asound/cards 2>&1; echo '---PCM---'; cat /proc/asound/pcm 2>&1; echo '---DEV---'; ls -l /dev/snd 2>&1", 8000).take(4000))
         out("-- HAL صوتی --")

@@ -44,10 +44,14 @@ trap 'rm -rf "$WORK"' EXIT
 echo "==> پوشه ساخت: $WORK"
 
 # --- 1) بازسازی ساختار پروژه در پوشه موقت --------------------------------
+mkdir -p "$WORK/app/src/main/assets"
 mkdir -p "$WORK/app/src/main/java/com/bridge/itell"
 mkdir -p "$WORK/app/src/main/res/mipmap-xxxhdpi"
 mkdir -p "$WORK/app/src/main/res/xml"
 cp "$ROOT"/*.kt "$WORK/app/src/main/java/com/bridge/itell/"
+[ -f "$ROOT/assets/tinymix" ] && cp "$ROOT/assets/tinymix" "$WORK/app/src/main/assets/tinymix"
+[ -f "$ROOT/assets/tinycap" ] && cp "$ROOT/assets/tinycap" "$WORK/app/src/main/assets/tinycap"
+[ -f "$ROOT/assets/tinyplay" ] && cp "$ROOT/assets/tinyplay" "$WORK/app/src/main/assets/tinyplay"
 cp "$ROOT/AndroidManifest.xml" "$WORK/app/src/main/"
 [ -f "$ROOT/ic_launcher.png" ] && cp "$ROOT/ic_launcher.png" "$WORK/app/src/main/res/mipmap-xxxhdpi/"
 [ -f "$ROOT/ussd_accessibility_config.xml" ] && cp "$ROOT/ussd_accessibility_config.xml" "$WORK/app/src/main/res/xml/"

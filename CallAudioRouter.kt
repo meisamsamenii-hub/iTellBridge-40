@@ -46,6 +46,9 @@ class CallAudioRouter(
         private const val HEADER_BYTES = 12
         private const val SAMPLE_RATE = 16000
         private const val FRAME_BYTES = 640 // 20ms @ 16kHz 16-bit mono
+
+        /** آخرین CallAudioRouter فعال (برای تشخیص). */
+        @Volatile var lastActiveRouter: CallAudioRouter? = null
     }
 
     @Volatile private var isStreaming = false
@@ -111,8 +114,29 @@ class CallAudioRouter(
         private set
 
     @Volatile private var appliedMixerControls: List<String> = emptyList()
+    @Volatile private var tinyMixResolved: Boolean = false
+    @Volatile private var tinyMixPath: String? = null
+    /** تشخیص: آخرین خروجی su -c tinymix (برای ارسال به توسعه‌دهنده). */
+    @Volatile var lastTinymixListing: String = ""
+        private set
+    /** تشخیص: probe سخت‌افزاری (مسیر tinymix، ابزارهای tiny/alsa، ALSA، HAL، SELinux). */
+    @Volatile var lastHardwareProbe: String = ""
+        private set
+    /** تشخیص: بسته‌های صوتی دریافت‌شده روی J2 از S26 (میکروفون طرف مقابل). */
+    @Volatile var uplinkRxPacketsFromPeer: Long = 0L
+        private set
+    /** تشخیص: فریم‌های نوشته‌شده در AudioTrack روی J2 (مسیر Uplink). */
+    @Volatile var uplinkPlayoutFramesWritten: Long = 0L
+        private set
+    /** تشخیص: آیا AudioTrack پخش روی J2 با موفقیت ساخته و play() شد؟ */
+    @Volatile var uplinkPlayoutStarted: Boolean = false
+        private set
     /** روی گوشی اول با Root صدای رسانه به Uplink می‌رود، پس ترک پخش باید Media باشد. */
     @Volatile private var hostUplinkMediaMode: Boolean = false
+    /** روی گوشی اول با Root تزریق مستقیم به PCM تماس (ALSA) انجام می‌شود. */
+    @Volatile private var hostUplinkAlsaMode: Boolean = false
+    /** آیا گوشی اول (J2) دسترسی Root دارد؟ برای جلوگیری از مسیر بلوتوث (که باعث هنگ می‌شود). */
+    @Volatile private var hostHasRoot: Boolean = false
 
     private val FALLBACK_INCALL_CONTROLS = arrayOf(
         "Incall_Music Audio Mixer MultiMedia1",
@@ -130,6 +154,10 @@ class CallAudioRouter(
     fun startCallBridge() {
         if (isStreaming) return
         isStreaming = true
+        Companion.lastActiveRouter = this
+        uplinkRxPacketsFromPeer = 0L
+        uplinkPlayoutFramesWritten = 0L
+        uplinkPlayoutStarted = false
         smoothDuckGain = 1.0f
         hpPrevIn = 0f
         hpPrevOut = 0f
@@ -165,15 +193,25 @@ class CallAudioRouter(
 
         if (isHostMode) {
             if (hasRoot) {
+                hostHasRoot = true
+                // بلوتوث روی J2 با تزریق مستقیم ALSA تداخل می‌کند و باعث هنگ/خاموشی می‌شود.
+                try {
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                    }
+                } catch (_: Exception) {}
                 setAudioRoute(ROUTE_EARPIECE)
                 try {
                     prevHostVoiceVolume = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
                     val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL).coerceAtLeast(2)
                     audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, 2.coerceAtMost(maxV), 0)
                 } catch (_: Exception) {}
-                hostUplinkMediaMode = true
-                enableRootIncallInjection(true)
-                startInjectionWatchdog()
+                try { ensureTinyCapBinary() } catch (_: Exception) {}
+                try { ensureTinyPlayBinary() } catch (_: Exception) {}
+                hostUplinkAlsaMode = true
+                hostUplinkMediaMode = false
+                injectionStatus = "تزریق Uplink: ALSA PCM تماس (hw:0,2)"
             } else {
                 setAudioRoute(ROUTE_SPEAKER)
                 try {
@@ -241,52 +279,118 @@ class CallAudioRouter(
         thread(name = "SamenRootMixer") {
             try {
                 if (enable) {
-                    val found = discoverIncallRouteControls()
-                    val applied = ArrayList<String>()
-                    for (name in found) if (setMixerValue(name, 1)) applied.add(name)
-                    if (applied.isEmpty()) {
-                        for (name in FALLBACK_INCALL_CONTROLS) if (setMixerValue(name, 1)) applied.add(name)
+                    val tm = resolveTinyMixPath()
+                    val raw = if (tm != null) (try { suExec("$tm") } catch (_: Exception) { "" }) else ""
+                    lastTinymixListing = (if (raw.isNotBlank()) raw else "(tinymix در هیچ مسیری یافت نشد)") + "\n" + hardwareProbe()
+
+                    if (tm == null) {
+                        appliedMixerControls = emptyList()
+                        rootAudioInjected = false
+                        injectionStatus = "tinymix روی این گوشی یافت نشد. probe ارسال شد."
+                        try {
+                            android.util.Log.i("SamenAudio", "tinymix NOT FOUND on device")
+                            android.util.Log.i("SamenAudio", lastHardwareProbe.take(2000))
+                        } catch (_: Exception) {}
+                        return@thread
                     }
+
+                    val discovered = discoverIncallRouteControls(raw)
+
+                    val broadKnown = arrayOf(
+                        "Incall_Music Audio Mixer MultiMedia1",
+                        "Incall_Music Audio Mixer MultiMedia2",
+                        "Incall_Music_2 Audio Mixer MultiMedia2",
+                        "Voice Tx Mixer SLIM_0_TX_Voice",
+                        "MultiMedia1 Mixer VOICE_UPLINK",
+                        "MultiMedia2 Mixer VOICE_UPLINK",
+                        "Incall_Music Audio Mixer MultiMedia3",
+                        "Incall_Music Audio Mixer MultiMedia4",
+                        "SLIM_0_TX Audio Mixer MultiMedia1",
+                        "SLIM_0_TX Audio Mixer MultiMedia2",
+                        "Voice_Tx Mixer MultiMedia1",
+                        "Voice_Tx Mixer MultiMedia2",
+                        "MultiMedia1 Mixer TX1",
+                        "MultiMedia1 Mixer TX2",
+                        "Voice Call Tx Mixer MultiMedia1",
+                        "Voice Call Tx Mixer MultiMedia2"
+                    )
+                    val candidates = (discovered + FALLBACK_INCALL_CONTROLS.toList() + broadKnown.toList())
+                        .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+
+                    val valuesToTry = listOf("1", "On", "Enabled", "on")
+                    val applied = ArrayList<String>()
+                    val failed = ArrayList<String>()
+                    for (name in candidates) {
+                        var ok = false
+                        for (v in valuesToTry) {
+                            if (setMixerValue(name, v)) { ok = true; break }
+                        }
+                        if (ok) applied.add(name) else failed.add(name)
+                    }
+
                     appliedMixerControls = applied
                     rootAudioInjected = applied.isNotEmpty()
                     injectionStatus = if (rootAudioInjected)
                         "تزریق صوت به Uplink فعال (${applied.size} کنترل)"
-                    else "کنترل میکسر Incall روی این گوشی پیدا نشد؛ صدا به Uplink نمی‌رسد"
+                    else {
+                        "کنترل میکسر Incall روی این گوشی پیدا نشد. " +
+                            "candidate امتحان‌شده: ${candidates.size}. " +
+                            "candidate اول: ${candidates.firstOrNull() ?: "-"}"
+                    }
+
+                    try {
+                        android.util.Log.i("SamenAudio", "tinymix raw (first 2000): ${raw.take(2000)}")
+                        android.util.Log.i("SamenAudio", "discovered=$discovered")
+                        android.util.Log.i("SamenAudio", "applied=$applied")
+                        android.util.Log.i("SamenAudio", "failed=${failed.take(10)}")
+                    } catch (_: Exception) {}
                 } else {
-                    for (name in appliedMixerControls) setMixerValue(name, 0)
+                    for (name in appliedMixerControls) setMixerValue(name, "0")
                     appliedMixerControls = emptyList()
                     rootAudioInjected = false
                     injectionStatus = "تزریق Uplink خاموش"
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                injectionStatus = "خطا در تزریق Uplink: ${e.javaClass.simpleName}: ${e.message?.take(80)}"
+            }
         }
     }
 
     /** نام کنترل‌های میکسری که صدای رسانه را به مسیر ارسال تماس می‌برند. */
-    private fun discoverIncallRouteControls(): List<String> {
-        val listing = try { suExec("tinymix") } catch (_: Exception) { return emptyList() }
+    private fun discoverIncallRouteControls(rawListing: String = ""): List<String> {
+        val listing = if (rawListing.isNotBlank()) rawListing else try {
+            val tm = resolveTinyMixPath()
+            if (tm != null) suExec("$tm") else ""
+        } catch (_: Exception) { "" }
+        if (listing.isBlank()) return emptyList()
         val names = ArrayList<String>()
         for (line in listing.lineSequence()) {
-            val quoted = Regex("\"([^\"]{3,60})\"").findAll(line).map { it.groupValues[1] }.toList()
+            val quoted = Regex("\"([^\"]{3,80})\"").findAll(line).map { it.groupValues[1] }.toList()
             val candidates = if (quoted.isNotEmpty()) quoted else
-                line.split(Regex("[\\t|]{1,}|\\s{2,}")).map { it.trim() }.filter { it.length in 3..60 }
+                line.split(Regex("[\\t|]{1,}|\\s{2,}")).map { it.trim() }.filter { it.length in 3..80 }
             for (raw in candidates) {
                 val name = raw.trim('"', ' ')
                 val low = name.lowercase()
-                if (low.contains("incall") && (low.contains("music") || low.contains("mixer"))) names.add(name)
-                else if (low.contains("voice") && low.contains("tx") && low.contains("mixer")) names.add(name)
-                else if (low.contains("uplink") && low.contains("mixer")) names.add(name)
+                val isIncall = low.contains("incall")
+                val isUplink = low.contains("uplink")
+                val isVoiceTx = low.contains("voice") && (low.contains("tx") || low.contains("uplink"))
+                val isMultiMediaMixer = low.contains("multimedia") && low.contains("mixer")
+                if (isIncall || isUplink || isVoiceTx || isMultiMediaMixer) {
+                    names.add(name)
+                }
             }
         }
-        return names.distinct().take(8)
+        return names.distinct().take(16)
     }
 
-    private fun setMixerValue(controlName: String, value: Int): Boolean {
+    private fun setMixerValue(controlName: String, value: Any): Boolean {
+        val tm = resolveTinyMixPath() ?: return false
         val safe = controlName.replace("\"", "")
         return try {
-            val out = suExec("tinymix \"$safe\" $value")
-            val bad = out.contains("error", true) || out.contains("fail", true) || out.contains("not found", true)
-            !bad
+            val out = suExec("$tm \"$safe\" $value")
+            val bad = out.contains("error", true) || out.contains("fail", true) || out.contains("not found", true) || out.contains("No such", true) || out.contains("FAIL", true)
+            val good = out.contains("OK", true)
+            good || (!bad && out.trim().isEmpty())
         } catch (_: Exception) {
             false
         }
@@ -297,6 +401,142 @@ class CallAudioRouter(
         val out = try { proc.inputStream.bufferedReader().readText() } catch (_: Exception) { "" }
         try { proc.waitFor() } catch (_: Exception) {}
         return out
+    }
+
+    /** استخراج باینری tinymix بسته‌بندی‌شده (assets) به مسیر قابل اجرا. */
+    private fun ensureTinyMixBinary(): String? {
+        val appBin = java.io.File(context.filesDir, "tinymix")
+        try {
+            // همیشه باینری جدید را از assets استخراج می‌کنیم تا نسخهٔ قدیمی (غیر-PIE) جایگزین شود.
+            context.assets.open("tinymix").use { input ->
+                java.io.FileOutputStream(appBin).use { output -> input.copyTo(output) }
+            }
+            appBin.setExecutable(true, false)
+        } catch (_: Exception) {}
+        try {
+            if (appBin.exists()) {
+                suExec("chmod 755 ${appBin.absolutePath}")
+                suExec("cp ${appBin.absolutePath} /data/local/tmp/tinymix && chmod 755 /data/local/tmp/tinymix")
+            }
+        } catch (_: Exception) {}
+        val candidates = ArrayList<String>()
+        if (java.io.File("/data/local/tmp/tinymix").exists()) candidates.add("/data/local/tmp/tinymix")
+        if (appBin.exists()) candidates.add(appBin.absolutePath)
+        return candidates.firstOrNull()
+    }
+
+    /** استخراج باینری tinycap بسته‌بندی‌شده (assets) به مسیر قابل اجرا. */
+    private fun ensureTinyCapBinary(): String? {
+        val appBin = java.io.File(context.filesDir, "tinycap")
+        try {
+            context.assets.open("tinycap").use { input ->
+                java.io.FileOutputStream(appBin).use { output -> input.copyTo(output) }
+            }
+            appBin.setExecutable(true, false)
+        } catch (_: Exception) {}
+        try {
+            if (appBin.exists()) {
+                suExec("chmod 755 ${appBin.absolutePath}")
+                suExec("cp ${appBin.absolutePath} /data/local/tmp/tinycap && chmod 755 /data/local/tmp/tinycap")
+            }
+        } catch (_: Exception) {}
+        val candidates = ArrayList<String>()
+        if (java.io.File("/data/local/tmp/tinycap").exists()) candidates.add("/data/local/tmp/tinycap")
+        if (appBin.exists()) candidates.add(appBin.absolutePath)
+        return candidates.firstOrNull()
+    }
+
+    /** استخراج باینری tinyplay بسته‌بندی‌شده (assets) به مسیر قابل اجرا. */
+    private fun ensureTinyPlayBinary(): String? {
+        val appBin = java.io.File(context.filesDir, "tinyplay")
+        try {
+            context.assets.open("tinyplay").use { input ->
+                java.io.FileOutputStream(appBin).use { output -> input.copyTo(output) }
+            }
+            appBin.setExecutable(true, false)
+        } catch (_: Exception) {}
+        try {
+            if (appBin.exists()) {
+                suExec("chmod 755 ${appBin.absolutePath}")
+                suExec("cp ${appBin.absolutePath} /data/local/tmp/tinyplay && chmod 755 /data/local/tmp/tinyplay")
+            }
+        } catch (_: Exception) {}
+        val candidates = ArrayList<String>()
+        if (java.io.File("/data/local/tmp/tinyplay").exists()) candidates.add("/data/local/tmp/tinyplay")
+        if (appBin.exists()) candidates.add(appBin.absolutePath)
+        return candidates.firstOrNull()
+    }
+
+    /** جستجوی مسیر واقعی باینری tinymix روی دستگاه (PATH محدود su ممکن است آن را نبیند). */
+    private fun resolveTinyMixPath(): String? {
+        if (tinyMixResolved) return tinyMixPath
+        try { ensureTinyMixBinary() } catch (_: Exception) {}
+        tinyMixResolved = true
+        // 1) PATH
+        try {
+            val out = suExec("command -v tinymix 2>&1").trim()
+            if (out.isNotBlank() && !out.contains("not found", true) && !out.contains("No such", true)) {
+                tinyMixPath = out.lines().firstOrNull { it.isNotBlank() }?.trim()
+                if (!tinyMixPath.isNullOrBlank()) return tinyMixPath
+            }
+        } catch (_: Exception) {}
+        // 2) مسیرهای شناخته‌شده
+        val paths = listOf(
+            "/system/bin/tinymix", "/system/xbin/tinymix", "/vendor/bin/tinymix", "/sbin/tinymix",
+            "/data/local/tmp/tinymix", context.filesDir.absolutePath + "/tinymix", "/data/data/com.bridge.itell/files/tinymix"
+        )
+        for (p in paths) {
+            try {
+                val out = suExec("ls -l $p 2>&1").trim()
+                if (!out.contains("No such file", true) && !out.contains("not found", true) && out.contains("tinymix")) {
+                    tinyMixPath = p
+                    return p
+                }
+            } catch (_: Exception) {}
+        }
+        // 3) جستجوی کامل
+        try {
+            val out = suExec("find / -name 'tinymix' 2>/dev/null | head -5").trim()
+            val first = out.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+            if (!first.isNullOrBlank()) {
+                tinyMixPath = first
+                return first
+            }
+        } catch (_: Exception) {}
+        tinyMixPath = null
+        return null
+    }
+
+    /** جمع‌آوری اطلاعات سخت‌افزاری/نرم‌افزاری برای تشخیص (فقط-خواندن). */
+    private fun hardwareProbe(): String {
+        try { ensureTinyCapBinary() } catch (_: Exception) {}
+        try { ensureTinyPlayBinary() } catch (_: Exception) {}
+        val sb = StringBuilder()
+        sb.appendLine("=== hardware probe ===")
+        sb.appendLine("tinyMixPath=${tinyMixPath ?: "(null)"}")
+        fun run(label: String, cmd: String) {
+            try { sb.appendLine("$label: ${suExec(cmd).trim().replace("\n", " | ").take(1200)}") }
+            catch (_: Exception) { sb.appendLine("$label: (خطا)") }
+        }
+        run("command -v tinymix", "command -v tinymix 2>&1")
+        run("ls /system/bin tiny", "ls /system/bin 2>/dev/null | grep -i tiny")
+        run("ls /system/xbin tiny", "ls /system/xbin 2>/dev/null | grep -i tiny")
+        run("find tinymix", "find / -name 'tinymix' 2>/dev/null | head")
+        run("find tiny*", "find / -name 'tiny*' -type f 2>/dev/null | head")
+        run("amixer/tiny tools", "command -v amixer 2>&1; command -v tinyplay 2>&1; command -v tinycap 2>&1; command -v tinypcminfo 2>&1; ls /system/bin 2>/dev/null | grep -iE 'tiny|amixer|alsamixer'")
+        run("asound cards", "cat /proc/asound/cards 2>&1")
+        run("asound pcm", "cat /proc/asound/pcm 2>&1")
+        run("/dev/snd", "ls -l /dev/snd 2>&1")
+        run("HAL audio", "ls /system/lib/hw 2>/dev/null | grep -i audio")
+        run("getenforce", "getenforce 2>&1")
+        run("pm path", "pm path com.bridge.itell 2>&1")
+        run("mixer_paths files", "find / -name 'mixer_paths*.xml' 2>/dev/null | head")
+        run("mixer_paths voice", "grep -rl 'incall' /vendor/etc /system/etc 2>/dev/null | head")
+        run("filtered tinymix", "(/data/local/tmp/tinymix 2>/dev/null || tinymix) | grep -iE 'voice|call|uplink|downlink|incall|multimedia|music|slim|aif|tx|rx|mixer' | head -80")
+        run("tinycap probe (1s)", "timeout 2 /data/local/tmp/tinycap -- -D 0 -d 2 -c 1 -r 16000 -b 16 -t 1 2>&1 | head -c 200")
+        val s = sb.toString()
+        lastHardwareProbe = s
+        return s
     }
 
     /** برخی HALها هنگام برقراری تماس کنترل‌های میکسر را ریست می‌کنند؛ دوباره اعمال می‌شود. */
@@ -311,15 +551,25 @@ class CallAudioRouter(
     }
 
     fun setAudioRoute(route: Int) {
+        // روی گوشی اول با Root، مسیر بلوتوث ممنوع است (تداخل با ALSA → هنگ).
+        val safeRoute = if (isHostMode && hostHasRoot && route == ROUTE_BLUETOOTH) ROUTE_EARPIECE else route
         val effectiveRoute = if (
             !isHostMode &&
-            route == ROUTE_EARPIECE &&
+            safeRoute == ROUTE_EARPIECE &&
             (System.currentTimeMillis() - bridgeStartTimeMs) < 1200L &&
             isBluetoothHeadsetConnected()
         ) {
             ROUTE_BLUETOOTH
         } else {
-            route
+            safeRoute
+        }
+        if (isHostMode && hostHasRoot) {
+            try {
+                if (audioManager.isBluetoothScoOn) {
+                    audioManager.stopBluetoothSco()
+                    audioManager.isBluetoothScoOn = false
+                }
+            } catch (_: Exception) {}
         }
         if (effectiveRoute != ROUTE_BLUETOOTH) {
             lastNonBluetoothRoute = effectiveRoute
@@ -823,6 +1073,7 @@ class CallAudioRouter(
             lastRxWallMs = now
             linkLostNotified = false
             rxPacketsCount++
+            uplinkRxPacketsFromPeer++
 
             // بافر جیتر تطبیقی: هرچه نوسان ورود بسته‌ها بیشتر، بافر کمی بزرگ‌تر
             jitterMs = jitterMs * 0.9 + kotlin.math.abs(gap - 20) * 0.1
@@ -869,7 +1120,66 @@ class CallAudioRouter(
         }
     }
 
+    private fun playoutLoopAlsa() {
+        var proc: Process? = null
+        try {
+            val tp = ensureTinyPlayBinary() ?: return
+            proc = ProcessBuilder("su", "-c", "$tp - -D 0 -d 2 -c 1 -r $SAMPLE_RATE -b 16").start()
+            val out = proc.outputStream
+            uplinkPlayoutStarted = true
+            val silence = ByteArray(FRAME_BYTES)
+            var lastFrame: ByteArray? = null
+            var plcCount = 0
+            var primed = false
+            while (isStreaming) {
+                if (!primed) {
+                    val need = jitterTargetFrames.coerceIn(2, 5)
+                    if (playbackQueue.size < need) {
+                        try { Thread.sleep(10) } catch (_: Exception) {}
+                        continue
+                    }
+                    primed = true
+                }
+                playoutLatencyMs = (playbackQueue.size + 4) * 20
+                val frame = playbackQueue.poll(24, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (frame != null) {
+                    try { out.write(frame); out.flush() } catch (_: Exception) { break }
+                    uplinkPlayoutFramesWritten++
+                    lastFrame = frame
+                    plcCount = 0
+                } else {
+                    val prev = lastFrame
+                    if (prev != null && plcCount < 4) {
+                        plcCount++
+                        val att = 1.0f - 0.22f * plcCount
+                        val faded = ByteArray(FRAME_BYTES)
+                        var i = 0
+                        while (i + 1 < prev.size && i + 1 < FRAME_BYTES) {
+                            val s = (((prev[i + 1].toInt() shl 8) or (prev[i].toInt() and 0xFF)).toShort().toInt() * att).toInt()
+                            faded[i] = (s and 0xFF).toByte()
+                            faded[i + 1] = ((s shr 8) and 0xFF).toByte()
+                            i += 2
+                        }
+                        try { out.write(faded); out.flush() } catch (_: Exception) { break }
+                        if (plcCount >= 4) lastFrame = null
+                    } else {
+                        try { out.write(silence); out.flush() } catch (_: Exception) { break }
+                    }
+                    lostPacketsCount++
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { proc?.outputStream?.close() } catch (_: Exception) {}
+            try { proc?.destroy() } catch (_: Exception) {}
+        }
+    }
+
     private fun playoutLoop() {
+        if (hostUplinkAlsaMode) {
+            playoutLoopAlsa()
+            return
+        }
         var player: AudioTrack? = null
         try {
             val hwMin = AudioTrack.getMinBufferSize(
@@ -883,6 +1193,7 @@ class CallAudioRouter(
 
             try { player.setVolume(1.0f) } catch (_: Exception) {}
             player.play()
+            uplinkPlayoutStarted = true
 
             val silence = ByteArray(FRAME_BYTES)
             var lastFrame: ByteArray? = null
@@ -904,6 +1215,7 @@ class CallAudioRouter(
                 val frame = playbackQueue.poll(24, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (frame != null) {
                     player.write(frame, 0, frame.size)
+                    uplinkPlayoutFramesWritten++
                     // مرجع AEC دقیقاً همان چیزی است که به بلندگو/گوشی می‌رود
                     try { echoCanceller?.pushReference(frame, frame.size) } catch (_: Exception) {}
                     lastFrame = frame
@@ -999,8 +1311,37 @@ class CallAudioRouter(
         }
     }
 
+    fun audioDiagnosticSnapshot(): String {
+        return buildString {
+            appendLine("=== Samen Pro Audio Diagnostic ===")
+            appendLine("isHostMode=$isHostMode")
+            appendLine("hasRoot-cached check done at start")
+            appendLine("hostUplinkMediaMode=$hostUplinkMediaMode")
+            appendLine("rootAudioInjected=$rootAudioInjected")
+            appendLine("injectionStatus=$injectionStatus")
+            appendLine("appliedMixerControls=$appliedMixerControls")
+            appendLine("uplinkRxPacketsFromPeer=$uplinkRxPacketsFromPeer")
+            appendLine("uplinkPlayoutFramesWritten=$uplinkPlayoutFramesWritten")
+            appendLine("uplinkPlayoutStarted=$uplinkPlayoutStarted")
+            appendLine("downlinkMode=$downlinkMode")
+            appendLine("downlinkHelperDiagnostic=${downlinkCapture?.lastHelperDiagnostic}")
+            appendLine("downlinkProbePeak=${downlinkCapture?.lastProbePeak}")
+            appendLine("learnedRemoteAddress=${learnedRemoteAddress?.hostAddress}")
+            appendLine("learnedRemotePort=$learnedRemotePort")
+            appendLine("initialRemoteIp=$initialRemoteIp")
+            appendLine("rxPacketsCount=$rxPacketsCount")
+            appendLine("lostPacketsCount=$lostPacketsCount")
+            appendLine("--- tinymix listing (first 3000) ---")
+            appendLine(lastTinymixListing.take(3000))
+            appendLine("--- hardware probe (first 3000) ---")
+            appendLine(lastHardwareProbe.take(3000))
+        }
+    }
+
     fun stopCallBridge() {
         isStreaming = false
+        uplinkPlayoutStarted = false
+        if (Companion.lastActiveRouter === this) Companion.lastActiveRouter = null
         unregisterBluetoothAutoSwitch()
         try { echoCanceller?.reset() } catch (_: Exception) {}
         echoCanceller = null

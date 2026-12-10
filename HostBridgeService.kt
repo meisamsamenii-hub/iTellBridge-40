@@ -44,6 +44,8 @@ class HostBridgeService : Service() {
     private var btServer: BluetoothBridgeServer? = null
     private var httpProxy: LocalHttpProxy? = null
     private var callAudioRouter: CallAudioRouter? = null
+    /** گوشی دوم اعلام کرده صدای تماس باید مستقیم روی هندزفری گوشی اول باشد. */
+    @Volatile private var btHeadsetMode = false
     private val discoveryManager = DiscoveryManager()
     private val aesKey = "12345678901234567890123456789012".toByteArray()
     @Volatile private var statusLoopRunning = false
@@ -629,7 +631,27 @@ class HostBridgeService : Service() {
                     }
                 }
                 "CMD_USSD_CANCEL" -> UssdAccessibilityService.cancelUssd()
+                "CMD_SET_BT_HEADSET_MODE" -> {
+                    btHeadsetMode = json.optBoolean("enabled", false)
+                    if (btHeadsetMode) {
+                        callAudioRouter?.stopCallBridge()
+                        callAudioRouter = null
+                        routeCallToBluetoothHeadset()
+                        sendFeedback("حالت هندزفری بلوتوث روی گوشی اول فعال شد.")
+                    } else {
+                        try {
+                            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                            if (am.isBluetoothScoOn) {
+                                am.stopBluetoothSco()
+                                am.isBluetoothScoOn = false
+                            }
+                        } catch (_: Exception) {}
+                        sendFeedback("حالت هندزفری بلوتوث خاموش شد.")
+                    }
+                }
                 "CMD_START_AUDIO" -> {
+                    // شروع پل صوتی یعنی حالت هندزفری مستقیم گوشی اول باید کنار برود.
+                    btHeadsetMode = false
                     val targetIp = json.optString("ip", clientIp).ifBlank { clientIp }
                     callAudioRouter?.stopCallBridge()
                     callAudioRouter = CallAudioRouter(this, targetIp, isHostMode = true).also { it.startCallBridge() }
@@ -918,6 +940,7 @@ class HostBridgeService : Service() {
                     tm.placeCall(uri, extras)
                     val simLabel = if (simSlot >= 0) " (سیم‌کارت ${simSlot + 1})" else ""
                     onHostLog?.invoke("شماره‌گیری مستقیم$simLabel: $number")
+                    scheduleBluetoothHeadsetRouting()
                     return
                 } catch (_: Exception) {
                 }
@@ -931,6 +954,7 @@ class HostBridgeService : Service() {
             }
             startActivity(callIntent)
             onHostLog?.invoke("شماره‌گیری: $number")
+            scheduleBluetoothHeadsetRouting()
         } catch (e: Exception) {
             sendFeedback("خطا در شماره‌گیری: ${e.message}")
         }
@@ -950,6 +974,20 @@ class HostBridgeService : Service() {
                 }
             }
         } catch (_: Exception) {
+        }
+
+        if (!answered && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            try {
+                val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+                val m = tm.javaClass.getDeclaredMethod("getITelephony")
+                m.isAccessible = true
+                val telephony = m.invoke(tm)
+                val answerMethod = Class.forName(telephony.javaClass.name).getDeclaredMethod("answerRingingCall")
+                answerMethod.isAccessible = true
+                answerMethod.invoke(telephony)
+                answered = true
+            } catch (_: Exception) {
+            }
         }
 
         if (!answered) {
@@ -974,13 +1012,44 @@ class HostBridgeService : Service() {
 
         if (answered) {
             if (callAudioRouter == null) {
-                onHostLog?.invoke("تماس پاسخ داده شد (هدایت صدا به هندزفری بلوتوثی)")
-                Handler(Looper.getMainLooper()).postDelayed({
-                    if (callAudioRouter == null) routeCallToBluetoothHeadset()
-                }, 600)
+                // در حالت هندزفری، مسیر بلوتوث عمداً فعال است و تزریق ALSA اجرا نمی‌شود.
+                // فقط وقتی پل صوتی شبکه فعال است، بلوتوث خاموش می‌شود تا با ALSA تداخل نکند.
+                if (DownlinkCapture.hasRoot() && !btHeadsetMode) {
+                    onHostLog?.invoke("تماس پاسخ داده شد (مسیر داخلی، بلوتوث غیرفعال)")
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        try {
+                            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                            if (am.isBluetoothScoOn) {
+                                am.stopBluetoothSco()
+                                am.isBluetoothScoOn = false
+                            }
+                            am.isSpeakerphoneOn = false
+                        } catch (_: Exception) {}
+                    }, 600)
+                } else {
+                    onHostLog?.invoke("تماس پاسخ داده شد (هدایت صدا به هندزفری بلوتوثی)")
+                    scheduleBluetoothHeadsetRouting()
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (callAudioRouter == null) routeCallToBluetoothHeadset()
+                    }, 600)
+                }
             } else {
                 onHostLog?.invoke("تماس پاسخ داده شد (کانال صوتی وای‌فای/هات‌اسپات فعال است)")
             }
+        }
+    }
+
+    /**
+     * در حالت هندزفری، مسیر صدا را چند بار بعد از شماره‌گیری/پاسخ دوباره به هندزفری می‌برد.
+     * تماس در اندروید ۵ کمی دیر فعال می‌شود؛ اگر یک بار صدا را بفرستیم، ممکن است SCO وصل نشود.
+     */
+    private fun scheduleBluetoothHeadsetRouting() {
+        if (!btHeadsetMode) return
+        val h = Handler(Looper.getMainLooper())
+        for (delay in longArrayOf(800L, 2000L, 3500L)) {
+            h.postDelayed({
+                if (btHeadsetMode && callAudioRouter == null) routeCallToBluetoothHeadset()
+            }, delay)
         }
     }
 

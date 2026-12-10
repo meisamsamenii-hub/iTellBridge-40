@@ -20,19 +20,31 @@ class LicenseManager(private val context: Context) {
         const val DEFAULT_BACKEND_URL = "https://samen-pro-api.workers.dev"
         private const val PREFS = "samen_license_v10"
 
-        // کد فعال‌سازی آفلاین: پنل ادمین با همین کلید کد می‌سازد.
-        // پنل را در اختیار دیگران نگذارید.
-        private const val OFFLINE_SECRET = "534581c8302850154274f32eba0aacd5ee30fcfa968b4a57"
+        // کلیدهای فعال‌سازی آفلاین: کلید جدید و کلید قبلی برای سازگاری با کدهای صادرشده.
+        private val OFFLINE_SECRETS = listOf(
+            "534581c8302850154274f32eba0aacd5ee30fcfa968b4a57",
+            "5bc443367ce61d099a61bbaba9582c4074bbf7e93b0bdf7c"
+        )
         private const val OFFLINE_SALT = "SAMENPRO-ACT-V1"
+        private const val LEGACY_PANEL_SALT = "ITB_PRO_SAMENI_2026_SECRET_KEY_9941"
 
         fun normalizeActivationInput(input: String): String =
             input.uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }
 
-        fun offlineCodeFor(deviceId: String): String {
-            val canonical = "$OFFLINE_SALT|$OFFLINE_SECRET|${deviceId.trim().uppercase(Locale.US)}"
-            val hex = sha256HexOf(canonical).uppercase(Locale.US)
-            return hex.substring(0, 5) + "-" + hex.substring(5, 10)
+        fun acceptableOfflineCodes(deviceId: String): Set<String> {
+            val dev = deviceId.trim().uppercase(Locale.US)
+            val out = linkedSetOf<String>()
+            for (secret in OFFLINE_SECRETS) {
+                val hex = sha256HexOf("$OFFLINE_SALT|$secret|$dev").uppercase(Locale.US)
+                out += hex.substring(0, 5) + "-" + hex.substring(5, 10)
+            }
+            // پنل‌های قدیمی: SHA-256(deviceId + "|" + salt) → 10 hex
+            val legacyHex = sha256HexOf("$dev|$LEGACY_PANEL_SALT").uppercase(Locale.US)
+            out += legacyHex.substring(0, 5) + "-" + legacyHex.substring(5, 10)
+            return out
         }
+
+        fun offlineCodeFor(deviceId: String): String = acceptableOfflineCodes(deviceId).first()
 
         private fun sha256HexOf(input: String): String {
             val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
@@ -56,7 +68,13 @@ class LicenseManager(private val context: Context) {
 
     fun getDeviceModel(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
     fun getAndroidVersion(): String = Build.VERSION.RELEASE ?: ""
-    fun getAppVersion(): String = "10.3.0"
+    fun getAppVersion(): String = try {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        info.versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
 
     fun getInstallationId(): String {
         var v = prefs.getString("installation_id", null)
@@ -67,6 +85,12 @@ class LicenseManager(private val context: Context) {
     fun isActivated(): Boolean {
         if (prefs.getBoolean("revoked", false)) return false
         if (!prefs.getBoolean("activated", false)) return false
+        val storedCode = prefs.getString("offline_code", null)
+        if (!storedCode.isNullOrBlank()) {
+            val normalized = normalizeActivationInput(storedCode)
+            val acceptable = acceptableOfflineCodes(getDeviceId()).map { normalizeActivationInput(it) }
+            if (normalized in acceptable) return true
+        }
         val boundDevice = prefs.getString("offline_device", null)
         if (!boundDevice.isNullOrBlank()) return boundDevice == getDeviceId()
         return !prefs.getString("device_token", null).isNullOrBlank()
@@ -216,13 +240,13 @@ class LicenseManager(private val context: Context) {
     fun activateWithOfflineKey(inputKey: String): Boolean {
         val code = normalizeActivationInput(inputKey)
         if (code.length != 10) return false
-        val expected = offlineCodeFor(getDeviceId()).replace("-", "")
-        if (!MessageDigest.isEqual(code.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))) return false
+        val acceptable = acceptableOfflineCodes(getDeviceId()).map { normalizeActivationInput(it) }
+        if (code !in acceptable) return false
         prefs.edit()
             .putBoolean("activated", true)
             .putBoolean("revoked", false)
             .putString("offline_device", getDeviceId())
-            .putString("offline_code", expected)
+            .putString("offline_code", code)
             .apply()
         return true
     }

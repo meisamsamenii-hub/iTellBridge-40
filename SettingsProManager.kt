@@ -272,7 +272,10 @@ object SettingsProManager {
                     SettingRow(
                         icon = if (bluetoothHeadsetMode) "🎧" else "🔊",
                         title = "مسیر انتقال صدای مکالمه",
-                        subtitle = if (bluetoothHeadsetMode) "حالت هندزفری بلوتوث مستقیم به گوشی اول" else "مکالمه تمام‌دوطرفه روی وای‌فای / هات‌اسپات",
+                        subtitle = if (bluetoothHeadsetMode)
+                            "هندزفری به گوشی اول وصل است؛ صدا مستقیم از سیم‌کارت گوشی اول"
+                        else
+                            "مکالمه تمام‌دوطرفه روی شبکه؛ هندزفری گوشی دوم خودکار انتخاب می‌شود",
                         badgeText = if (bluetoothHeadsetMode) "بلوتوث" else "شبکه",
                         badgeColor = colEmerald,
                         onClick = onToggleAudioMode

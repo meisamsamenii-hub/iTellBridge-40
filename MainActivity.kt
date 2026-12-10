@@ -3528,6 +3528,19 @@ class MainActivity : AppCompatActivity() {
                 getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
                     .putBoolean("bt_headset_mode", bluetoothHeadsetMode)
                     .putBoolean("direct_wifi_voice_v96", !bluetoothHeadsetMode).apply()
+                if (isConnected) {
+                    sendEncryptedToHost(
+                        JSONObject().put("type", "CMD_SET_BT_HEADSET_MODE")
+                            .put("enabled", bluetoothHeadsetMode).toString()
+                    )
+                }
+                if (bluetoothHeadsetMode) {
+                    stopLocalAudioBridge()
+                    if (isConnected) sendEncryptedToHost(JSONObject().put("type", "CMD_STOP_AUDIO").toString())
+                } else if (isConnected && callSessionActive && isCallTimerRunning) {
+                    sendStartAudioCommandToHost()
+                    startLocalAudioBridge()
+                }
                 Toast.makeText(this, if (bluetoothHeadsetMode) "حالت هندزفری بلوتوث فعال شد" else "حالت مکالمه روی شبکه فعال شد", Toast.LENGTH_SHORT).show()
             },
             onCycleEchoMode = {
