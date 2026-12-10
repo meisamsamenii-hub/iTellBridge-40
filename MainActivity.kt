@@ -206,6 +206,16 @@ class MainActivity : AppCompatActivity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
 
+        // قفل فعال‌سازی: تا وقتی کد درست وارد نشود، هیچ بخشی از برنامه باز نمی‌شود.
+        if (!licenseManager.isActivated()) {
+            val lock = buildLicenseLockOverlay()
+            licenseLockOverlay = lock
+            rootFrame.addView(lock)
+            setContentView(rootFrame)
+            CommercialThemeEngine.applyFontRecursively(this, rootFrame)
+            return
+        }
+
         // اگر لایسنس فعال است ولی هنوز نقش گوشی انتخاب نشده، ویزارد انتخاب نقش نمایش داده شود
         val savedRole = roleManager.getSavedRole()
         if (savedRole == RoleOnboardingManager.ROLE_UNSET) {
@@ -1980,65 +1990,49 @@ class MainActivity : AppCompatActivity() {
             isClickable = true; isFocusable = true
         }
         val card = cardContainer()
-        val rolePrefs = getSharedPreferences("samen_pro_role_v6", Context.MODE_PRIVATE)
-        val role = rolePrefs.getInt("device_role", 0)
-        if (role == 2) {
-            // Secondary phone pairing flow
-            card.addView(TextView(this).apply { text = "🔒 فعال‌سازی گوشی دوم"; textSize = 20f; setTextColor(colText); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER })
-            val pairInput = styledInput("کد Pairing از گوشی اول")
-            card.addView(pairInput)
-            val statusTxt = TextView(this).apply { text = "کد Pairing را از گوشی اول دریافت و اینجا وارد کنید."; textSize = 12f; setTextColor(colAmber); gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(10)) }
-            card.addView(statusTxt)
-            card.addView(styledButton("🔗 فعال‌سازی گوشی دوم", colGreen) {
-                statusTxt.text = "در حال فعال‌سازی..."
-                licenseManager.registerSecondary(pairInput.text.toString().trim()) { ok, msg ->
-                    runOnUiThread {
-                        statusTxt.text = msg
-                        if (ok) { Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); recreate() }
-                    }
-                }
-            }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(8), 0, 0) } })
-            overlay.addView(card)
-            return overlay
-        }
+        val myDeviceId = licenseManager.getDeviceId()
         card.addView(TextView(this).apply {
             text = "🔒 فعال‌سازی Samen Pro"; textSize = 20f; setTextColor(colText); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
         })
-        val myDeviceId = licenseManager.getDeviceId()
         card.addView(TextView(this).apply {
-            text = myDeviceId; textSize = 22f; setTextColor(colAccent); setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
+            text = "تا فعال‌شدن، برنامه قفل است. شناسهٔ دستگاه را برای مدیر بفرستید و کد دریافتی را اینجا وارد کنید."
+            textSize = 12f; setTextColor(colAmber); gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(10))
+        })
+        card.addView(TextView(this).apply {
+            text = myDeviceId; textSize = 22f; setTextColor(colAccent); setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+            gravity = Gravity.CENTER; textDirection = View.TEXT_DIRECTION_LTR
             background = roundedBg(colSurface, 12); setPadding(dp(16), dp(14), dp(16), dp(14))
         })
-        card.addView(styledButton("📋 کپی شناسه دستگاه", colCardLight) {
+        card.addView(styledButton("📋 کپی شناسهٔ دستگاه", colCardLight) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             cm.setPrimaryClip(android.content.ClipData.newPlainText("DeviceID", myDeviceId))
             Toast.makeText(this, "شناسه $myDeviceId کپی شد", Toast.LENGTH_SHORT).show()
         }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(10), 0, dp(12)) } })
 
-        val statusTxt = TextView(this).apply { text = "پس از تایید مدیر، بررسی آنلاین را بزنید:"; textSize = 12f; setTextColor(colAmber); gravity = Gravity.CENTER; setPadding(0, 0, 0, dp(10)) }
+        val statusTxt = TextView(this).apply {
+            text = "کد فعال‌سازی را وارد کنید:"; textSize = 12f; setTextColor(colAmber); gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(10))
+        }
         card.addView(statusTxt)
 
-        card.addView(styledButton("🌐 بررسی تایید آنلاین", colGreen) {
-            statusTxt.text = "در حال استعلام..."
-            licenseManager.checkOnlineApproval { approved, msg ->
-                runOnUiThread {
-                    statusTxt.text = msg
-                    if (approved) {
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        recreate()
-                    }
-                }
-            }
-        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(12)) } })
-
-        val offlineInput = styledInput("یا کد فعال‌سازی آفلاین (XXXXX-XXXXX)")
+        val offlineInput = styledInput("کد فعال‌سازی (XXXXX-XXXXX)")
+        offlineInput.textDirection = View.TEXT_DIRECTION_LTR
+        offlineInput.gravity = Gravity.CENTER
+        offlineInput.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         card.addView(offlineInput)
-        card.addView(styledButton("🔑 فعال‌سازی با کد آفلاین", colPurple) {
-            if (licenseManager.activateWithOfflineKey(offlineInput.text.toString().trim())) {
+
+        card.addView(styledButton("🔑 فعال‌سازی برنامه", colGreen) {
+            val typed = offlineInput.text.toString().trim()
+            if (typed.isBlank()) {
+                statusTxt.text = "کد فعال‌سازی را وارد کنید."
+            } else if (licenseManager.activateWithOfflineKey(typed)) {
+                statusTxt.text = "برنامه با موفقیت فعال شد."
                 Toast.makeText(this, "برنامه با موفقیت فعال شد!", Toast.LENGTH_LONG).show()
+                licenseLockOverlay = null
                 recreate()
             } else {
-                statusTxt.text = "کد فعال‌سازی نامعتبر است!"
+                statusTxt.text = "کد نامعتبر است یا برای این دستگاه صادر نشده."
             }
         }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(8), 0, 0) } })
 

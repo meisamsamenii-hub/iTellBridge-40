@@ -19,6 +19,27 @@ class LicenseManager(private val context: Context) {
         // Default backend URL. Override at runtime via setBackendUrl().
         const val DEFAULT_BACKEND_URL = "https://samen-pro-api.workers.dev"
         private const val PREFS = "samen_license_v10"
+
+        // کد فعال‌سازی آفلاین: پنل ادمین با همین کلید کد می‌سازد.
+        // پنل را در اختیار دیگران نگذارید.
+        private const val OFFLINE_SECRET = "5bc443367ce61d099a61bbaba9582c4074bbf7e93b0bdf7c"
+        private const val OFFLINE_SALT = "SAMENPRO-ACT-V1"
+
+        fun normalizeActivationInput(input: String): String =
+            input.uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }
+
+        fun offlineCodeFor(deviceId: String): String {
+            val canonical = "$OFFLINE_SALT|$OFFLINE_SECRET|${deviceId.trim().uppercase(Locale.US)}"
+            val hex = sha256HexOf(canonical).uppercase(Locale.US)
+            return hex.substring(0, 5) + "-" + hex.substring(5, 10)
+        }
+
+        private fun sha256HexOf(input: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(bytes.size * 2)
+            for (b in bytes) sb.append(String.format(Locale.US, "%02x", b))
+            return sb.toString()
+        }
     }
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -35,7 +56,7 @@ class LicenseManager(private val context: Context) {
 
     fun getDeviceModel(): String = "${Build.MANUFACTURER} ${Build.MODEL}"
     fun getAndroidVersion(): String = Build.VERSION.RELEASE ?: ""
-    fun getAppVersion(): String = "10.0.0"
+    fun getAppVersion(): String = "10.3.0"
 
     fun getInstallationId(): String {
         var v = prefs.getString("installation_id", null)
@@ -43,7 +64,17 @@ class LicenseManager(private val context: Context) {
         return v
     }
 
-    fun isActivated(): Boolean = prefs.getBoolean("activated", false) && !prefs.getBoolean("revoked", false) && !prefs.getString("device_token", null).isNullOrBlank()
+    fun isActivated(): Boolean {
+        if (prefs.getBoolean("revoked", false)) return false
+        if (!prefs.getBoolean("activated", false)) return false
+        val boundDevice = prefs.getString("offline_device", null)
+        if (!boundDevice.isNullOrBlank()) return boundDevice == getDeviceId()
+        return !prefs.getString("device_token", null).isNullOrBlank()
+    }
+
+    fun deactivateOffline() {
+        prefs.edit().putBoolean("activated", false).remove("offline_device").remove("offline_code").apply()
+    }
 
     fun getLicenseVersion(): Int = prefs.getInt("license_version", 0)
     fun getActivationToken(): String? = prefs.getString("activation_code", null)
@@ -181,9 +212,23 @@ class LicenseManager(private val context: Context) {
         }.start()
     }
 
-    // Deprecated stubs kept for compatibility
-    fun computeOfflineKey(deviceId: String): String = ""
-    fun activateWithOfflineKey(inputKey: String): Boolean = false
+    /** کد فعال‌سازی آفلاین را بررسی می‌کند. کد به شناسهٔ همین دستگاه گره خورده است. */
+    fun activateWithOfflineKey(inputKey: String): Boolean {
+        val code = normalizeActivationInput(inputKey)
+        if (code.length != 10) return false
+        val expected = offlineCodeFor(getDeviceId()).replace("-", "")
+        if (!MessageDigest.isEqual(code.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))) return false
+        prefs.edit()
+            .putBoolean("activated", true)
+            .putBoolean("revoked", false)
+            .putString("offline_device", getDeviceId())
+            .putString("offline_code", expected)
+            .apply()
+        return true
+    }
+
+    // Deprecated stub kept for compatibility
+    fun computeOfflineKey(deviceId: String): String = offlineCodeFor(deviceId)
 
     private fun get(path: String, token: String?): JSONObject {
         val url = URL(getBackendUrl() + path)

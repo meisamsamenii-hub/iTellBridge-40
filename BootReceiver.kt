@@ -14,6 +14,9 @@ class BootReceiver : BroadcastReceiver() {
         ) {
             return
         }
+        // برنامهٔ فعال‌نشده هیچ سرویسی را در پس‌زمینه بالا نمی‌آورد.
+        if (!LicenseManager(context).isActivated()) return
+
         val prefs = context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
         val wasHost = prefs.getBoolean("was_host_running", false)
         val savedIp = prefs.getString("host_ip", "") ?: ""
