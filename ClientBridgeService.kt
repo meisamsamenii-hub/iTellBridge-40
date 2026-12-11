@@ -374,7 +374,14 @@ class ClientBridgeService : Service() {
                     }
                 }
                 try {
-                    Thread.sleep(if (preferIpSwitch) 400 else 2500)
+                    val sleepMs = if (CallNetworkGuard.callActive) {
+                        if (preferIpSwitch) 150 else 250
+                    } else if (preferIpSwitch) {
+                        400
+                    } else {
+                        2500
+                    }
+                    Thread.sleep(sleepMs.toLong())
                 } catch (_: Exception) {
                 }
             }
@@ -636,8 +643,10 @@ class ClientBridgeService : Service() {
                 } else {
                     updateForegroundNotification("اتصال قطع شد • تلاش خودکار برای اتصال مجدد...")
                     onStateChanged?.invoke(false, hostIp)
-                    if (wasConnected) {
+                    if (wasConnected && !CallNetworkGuard.callActive) {
                         showSimpleAlert(401, "قطع ارتباط با گوشی اول", "در حال تلاش خودکار برای اتصال مجدد...", "alert_channel", null)
+                    } else if (wasConnected && CallNetworkGuard.callActive) {
+                        updateForegroundNotification("تماس در حال برقراری • اتصال به‌سرعت بازسازی می‌شود...")
                     }
                 }
             }
@@ -819,6 +828,7 @@ class ClientBridgeService : Service() {
                 hasPendingIncomingCall = true
                 pendingIncomingNumber = number
                 ringtoneSilencedForCall = false
+                CallNetworkGuard.beginCall(this, "incoming-ring")
                 startRingtoneInternal()
                 wakeScreenAndLaunchInCall(number, name)
             }
@@ -828,9 +838,11 @@ class ClientBridgeService : Service() {
             "CALL_ACTIVE" -> {
                 hasPendingIncomingCall = false
                 ringtoneSilencedForCall = false
+                CallNetworkGuard.beginCall(this, "call-active")
                 stopRingtoneInternal()
             }
             "CALL_ENDED" -> {
+                CallNetworkGuard.endCall(this, "call-ended")
                 stopRingtoneInternal()
                 releaseRingAudioFocusDelayed()
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

@@ -71,6 +71,7 @@ class CallAudioRouter(
     private var hpPrevOut: Float = 0f
 
     private var sharedSocket: DatagramSocket? = null
+    private var lastRebindAttemptMs: Long = 0L
     private var wifiLock: WifiManager.WifiLock? = null
     private var prevHostVoiceVolume: Int = -1
     private var rootAudioInjected: Boolean = false
@@ -791,6 +792,33 @@ class CallAudioRouter(
         } catch (_: Exception) {}
     }
 
+    /**
+     * وقتی رابط شبکه بعد از تماس/قطعی تغییر می‌کند، سوکت UDP صوتی را روی شبکهٔ
+     * محلی جدید بازسازی می‌کند تا صدا دوباره جریان یابد.
+     */
+    private fun rebindSharedSocketIfNeeded() {
+        val now = System.currentTimeMillis()
+        if (now - lastRebindAttemptMs < 2000L) return
+        lastRebindAttemptMs = now
+        try {
+            val fresh = DatagramSocket(null).apply {
+                reuseAddress = true
+                trafficClass = 0xB8
+                receiveBufferSize = 16384
+                sendBufferSize = 16384
+                bind(InetSocketAddress(udpPort))
+                soTimeout = 1000
+            }
+            try { LocalNetworkGuard.bindSocket(context, fresh, initialRemoteIp) } catch (_: Exception) {}
+            val old = sharedSocket
+            sharedSocket = fresh
+            try { old?.close() } catch (_: Exception) {}
+            linkStateLabel = "سوکت صوتی پس از تغییر شبکه بازسازی شد"
+        } catch (_: Exception) {
+            // اگر بستن/بازسازی نشد، تلاش بعدی در چرخهٔ بعدی انجام می‌شود.
+        }
+    }
+
     /** تغییر مقصد صوتی هنگام تغییر IP گوشی اول (اتصال مجدد). */
     fun updateRemotePeer(ip: String) {
         if (ip.isBlank()) return
@@ -1050,6 +1078,13 @@ class CallAudioRouter(
             try {
                 sharedSocket?.receive(packet) ?: break
             } catch (_: java.net.SocketTimeoutException) {
+                // اگر چند ثانیه هیچ بسته‌ای نرسید، ممکن است رابط شبکه بعد از
+                // تماس دوباره تغییر کرده باشد. تلاش برای بازسازی سوکت صوتی.
+                if (System.currentTimeMillis() - lastRxWallMs > 2500L) {
+                    rebindSharedSocketIfNeeded()
+                    pending.clear()
+                    haveAnchor = false
+                }
                 continue
             } catch (_: Exception) {
                 break

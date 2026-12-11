@@ -605,6 +605,7 @@ class HostBridgeService : Service() {
                 "CMD_SYNC_CALLLOG" -> syncCallLog()
                 "CMD_SYNC_CONTACTS" -> syncHostContacts()
                 "CMD_DIAL" -> {
+                    CallNetworkGuard.beginCall(this, "host-dial")
                     val number = normalizeUssdOrNumber(json.getString("number"))
                     val simSlot = json.optInt("simSlot", -1)
                     if (number.endsWith("#") && (number.startsWith("*") || number.startsWith("#"))) {
@@ -650,6 +651,7 @@ class HostBridgeService : Service() {
                     }
                 }
                 "CMD_START_AUDIO" -> {
+                    CallNetworkGuard.beginCall(this, "host-audio")
                     // شروع پل صوتی یعنی حالت هندزفری مستقیم گوشی اول باید کنار برود.
                     btHeadsetMode = false
                     val targetIp = json.optString("ip", clientIp).ifBlank { clientIp }

@@ -23,6 +23,7 @@ class CallReceiver : BroadcastReceiver() {
 
             when (state) {
                 TelephonyManager.EXTRA_STATE_RINGING -> {
+                    CallNetworkGuard.beginCall(context, "host-ring")
                     val num = if (!incomingNumber.isNullOrBlank()) incomingNumber else "شماره ناشناس"
                     val isSecond = CallWaitingManager.onRinging(context, num)
                     if (isSecond) {
@@ -45,6 +46,7 @@ class CallReceiver : BroadcastReceiver() {
                     }
                 }
                 TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                    CallNetworkGuard.beginCall(context, "host-offhook")
                     val waiting = CallWaitingManager.waitingInfo(context)
                     if (waiting != null) {
                         CallWaitingManager.markActive(context, waiting.number)
@@ -60,6 +62,7 @@ class CallReceiver : BroadcastReceiver() {
                     HostBridgeService.forwardEvent(payload.toString())
                 }
                 TelephonyManager.EXTRA_STATE_IDLE -> {
+                    CallNetworkGuard.endCall(context, "host-idle")
                     val wasActive = CallWaitingManager.isCallActive(context)
                     CallWaitingManager.markIdle(context)
                     SamenNotifier.cancelWaiting(context)

@@ -2697,6 +2697,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startLocalAudioBridge() {
+        CallNetworkGuard.beginCall(this, "audio-bridge")
         val targetIp = connectedHostIp.removePrefix("BT:").trim().ifBlank { "192.168.43.1" }
         callAudioRouter?.stopCallBridge()
         isMicMuted = false
@@ -2740,6 +2741,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopLocalAudioBridge() {
         callAudioRouter?.stopCallBridge()
         callAudioRouter = null
+        CallNetworkGuard.endCall(this, "audio-bridge-stop")
     }
 
     private fun disconnectClient() {
