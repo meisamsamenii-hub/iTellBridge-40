@@ -216,21 +216,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // اگر لایسنس فعال است ولی هنوز نقش گوشی انتخاب نشده، ویزارد انتخاب نقش نمایش داده شود
-        val savedRole = roleManager.getSavedRole()
-        if (savedRole == RoleOnboardingManager.ROLE_UNSET) {
-            val obView = roleManager.buildOnboardingView { recreate() }
-            rootFrame.addView(obView)
-            setContentView(rootFrame)
-            CommercialThemeEngine.applyFontRecursively(this, rootFrame)
-            return
-        }
-
-        deviceRole = if (savedRole == RoleOnboardingManager.ROLE_HOST) {
-            RoleOnboardingManager.ROLE_HOST
-        } else {
-            RoleOnboardingManager.ROLE_CLIENT
-        }
+        // نقش را نسخهٔ نصب‌شده تعیین می‌کند: Bridge Lite فقط گوشی اول (Host) و
+        // Main فقط گوشی دوم (Client). انتخاب دستی نقش حذف شد تا کاربر دو گوشی را
+        // اشتباه نصب نکند. مقدار ذخیره‌شده هم همیشه با نسخه هم‌تراز می‌شود.
+        deviceRole = roleManager.getEffectiveRole()
+        roleManager.setRole(deviceRole)
 
         val mainLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -502,14 +492,14 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "Samen Pro"
+            text = if (Edition.IS_LITE) "Bridge Lite" else "Samen Pro"
             textSize = 17f
             setTextColor(colText)
             typeface = IOS27.fontTitle()
             letterSpacing = -0.01f
         })
         titleCol.addView(TextView(this).apply {
-            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "میزبان سیم‌کارت" else "پل ارتباطی دو گوشی"
+            text = if (deviceRole == RoleOnboardingManager.ROLE_HOST) "میزبان سیم‌کارت (J2)" else "گوشی دوم — کنترل کامل (S26)"
             textSize = 9.5f
             setTextColor(SamenGlass.TEXT_DIM)
             setPadding(0, dp(1), 0, 0)
@@ -3600,8 +3590,11 @@ class MainActivity : AppCompatActivity() {
             onBackupExport = { exportSmsAndContactsBackup() },
             onBatteryUnrestricted = { requestBatteryUnrestricted() },
             onSwitchRole = {
-                roleManager.resetRole()
-                recreate()
+                Toast.makeText(
+                    this,
+                    "نقش این نصب ثابت است: ${Edition.LABEL}. روی گوشی دیگر ${Edition.OTHER_LABEL} را نصب کنید.",
+                    Toast.LENGTH_LONG
+                ).show()
             },
             onShowGuide = { showBeginnerGuideDialog() },
             onShowAbout = { showAboutUsDialog() }

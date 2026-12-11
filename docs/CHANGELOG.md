@@ -1,5 +1,17 @@
 # تغییرات Samen Pro
 
+## 10.6.0 — ۱۱ دسامبر ۲۰۲۶
+
+- **دو اپلیکیشن مستقل:** `Samen Pro Bridge Lite` برای گوشی اول (بستهٔ
+  `com.bridge.itell.lite`) و `Samen Pro Main` برای گوشی دوم (بستهٔ
+  `com.bridge.itell`). هر دو از یک کد و یک پروتکل ساخته می‌شوند.
+- نقش هر نسخه ثابت شد: Lite همیشه Host و Main همیشه Client. ویزارد انتخاب
+  نقش حذف شد؛ `RoleOnboardingManager.getEffectiveRole()` نقش را تعیین می‌کند.
+- `scripts/build-apk.sh` متغیر `EDITION` گرفت و `scripts/build-all.sh` هر دو
+  نسخه را در یک اجرا می‌سازد. `SHA256SUMS` دیگر با بیلد دوم پاک نمی‌شود.
+- برچسب آیکون هر نسخه جداگانه است (`Samen Pro Bridge Lite` / `Samen Pro Main`).
+- مستندات: `docs/TWO-APPS.md`.
+
 ## 10.5.1 — در حال آماده‌سازی
 
 - اصلاح: `getAppVersion()` به‌جای مقدار ثابت `10.3.0`، نسخهٔ واقعی نصب‌شده را برمی‌گرداند.

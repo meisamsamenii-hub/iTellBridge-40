@@ -7,6 +7,9 @@
 #
 # ورودی‌ها (همه از طریق محیط، هیچ رمزی در فایل نیست):
 #   VARIANT              debug | release          (پیش‌فرض: debug)
+#   EDITION              lite | main             (پیش‌فرض: main)
+#                          lite = Samen Pro Bridge Lite (گوشی اول)
+#                          main = Samen Pro Main (گوشی دوم)
 #   VERSION_NAME         نام نسخه                  (پیش‌فرض: 9.0.0)
 #   VERSION_CODE         شماره نسخه                (پیش‌فرض: 15)
 #   SAMEN_KEYSTORE       مسیر فایل keystore        (اختیاری)
@@ -38,6 +41,25 @@ case "$VARIANT" in
   *) echo "VARIANT نامعتبر: $VARIANT (debug یا release)" >&2; exit 2 ;;
 esac
 
+EDITION="${EDITION:-main}"
+case "$EDITION" in
+  lite)
+    APP_ID="com.bridge.itell.lite"
+    APP_LABEL="Samen Pro Bridge Lite"
+    OTHER_LABEL="Samen Pro Main"
+    EDITION_TAG="Bridge-Lite"
+    EDITION_IS_LITE="true"
+    ;;
+  main)
+    APP_ID="com.bridge.itell"
+    APP_LABEL="Samen Pro Main"
+    OTHER_LABEL="Samen Pro Bridge Lite"
+    EDITION_TAG="Main"
+    EDITION_IS_LITE="false"
+    ;;
+  *) echo "EDITION نامعتبر: $EDITION (lite یا main)" >&2; exit 2 ;;
+esac
+
 : "${ANDROID_HOME:?ANDROID_HOME تنظیم نشده است}"
 WORK="${WORK_DIR:-$(mktemp -d)}"
 trap 'rm -rf "$WORK"' EXIT
@@ -49,10 +71,31 @@ mkdir -p "$WORK/app/src/main/java/com/bridge/itell"
 mkdir -p "$WORK/app/src/main/res/mipmap-xxxhdpi"
 mkdir -p "$WORK/app/src/main/res/xml"
 cp "$ROOT"/*.kt "$WORK/app/src/main/java/com/bridge/itell/"
+
+# Edition.kt پس از کپی بازنویسی می‌شود تا هر APK نقش ثابت خودش را داشته باشد.
+cat > "$WORK/app/src/main/java/com/bridge/itell/Edition.kt" << KTEOF
+package com.bridge.itell
+
+/** تولیدشده در زمان بیلد — scripts/build-apk.sh */
+object Edition {
+    const val NAME: String = "${EDITION}"
+    const val IS_LITE: Boolean = ${EDITION_IS_LITE}
+    const val LABEL: String = "${APP_LABEL}"
+    const val OTHER_LABEL: String = "${OTHER_LABEL}"
+}
+KTEOF
+
 [ -f "$ROOT/assets/tinymix" ] && cp "$ROOT/assets/tinymix" "$WORK/app/src/main/assets/tinymix"
 [ -f "$ROOT/assets/tinycap" ] && cp "$ROOT/assets/tinycap" "$WORK/app/src/main/assets/tinycap"
 [ -f "$ROOT/assets/tinyplay" ] && cp "$ROOT/assets/tinyplay" "$WORK/app/src/main/assets/tinyplay"
 cp "$ROOT/AndroidManifest.xml" "$WORK/app/src/main/"
+
+# برچسب آیکون و نام برنامه در منوی گوشی
+sed -i "s|android:label=\"Samen Pro\"|android:label=\"${APP_LABEL}\"|" "$WORK/app/src/main/AndroidManifest.xml"
+grep -q "android:label=\"${APP_LABEL}\"" "$WORK/app/src/main/AndroidManifest.xml" || {
+  echo "!! برچسب برنامه در AndroidManifest تنظیم نشد" >&2
+  exit 7
+}
 [ -f "$ROOT/ic_launcher.png" ] && cp "$ROOT/ic_launcher.png" "$WORK/app/src/main/res/mipmap-xxxhdpi/"
 [ -f "$ROOT/ussd_accessibility_config.xml" ] && cp "$ROOT/ussd_accessibility_config.xml" "$WORK/app/src/main/res/xml/"
 
@@ -101,7 +144,7 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.bridge.itell"
+        applicationId = "${APP_ID}"
         minSdk = 21
         targetSdk = 34
         versionCode = ${VERSION_CODE}
@@ -192,17 +235,18 @@ fi
 # --- 4) بسته‌بندی ---------------------------------------------------------
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
-APK_NAME="SamenPro-${VERSION_NAME}-${VARIANT}-${DATE_UTC}-${GIT_SHA}.apk"
+APK_NAME="SamenPro-${EDITION_TAG}-${VERSION_NAME}-${VARIANT}-${DATE_UTC}-${GIT_SHA}.apk"
 cp "$SRC_APK" "$DIST/$APK_NAME"
 SHA256="$(sha256sum "$DIST/$APK_NAME" | awk '{print $1}')"
 SIZE="$(stat -c%s "$DIST/$APK_NAME")"
 
-cat > "$DIST/release-notes.md" << EOF
-# Samen Pro ${VERSION_NAME} (${VARIANT})
+cat > "$DIST/release-notes-${EDITION}.md" << EOF
+# ${APP_LABEL} ${VERSION_NAME} (${VARIANT})
 
 | مورد | مقدار |
 |---|---|
-| نسخه | ${VERSION_NAME} (versionCode ${VERSION_CODE}) |
+| نسخه | ${APP_LABEL} — ${VERSION_NAME} (versionCode ${VERSION_CODE}) |
+| بسته | \`${APP_ID}\` |
 | نوع بیلد | ${VARIANT} |
 | تاریخ (UTC) | ${BUILD_STAMP} |
 | شاخه | \`${GIT_BRANCH}\` |
@@ -226,7 +270,10 @@ cat > "$DIST/release-notes.md" << EOF
 $(git -C "$ROOT" log --oneline -15 2>/dev/null || echo "- تاریخچه Git در دسترس نیست")
 EOF
 
-cat > "$DIST/build-info.env" << EOF
+cat > "$DIST/build-info-${EDITION}.env" << EOF
+EDITION=${EDITION}
+APP_ID=${APP_ID}
+APP_LABEL=${APP_LABEL}
 VERSION_NAME=${VERSION_NAME}
 VERSION_CODE=${VERSION_CODE}
 VARIANT=${VARIANT}
@@ -242,9 +289,11 @@ SIGNER_SHA256=${SIGNER_SHA256}
 DEVICE_TEST_STATUS=${DEVICE_TEST_STATUS}
 EOF
 
-( cd "$DIST" && sha256sum "$APK_NAME" > SHA256SUMS )
+# هر نسخه یک خط اضافه می‌کند؛ فایل نباید با بیلد دوم پاک شود.
+( cd "$DIST" && sha256sum "$APK_NAME" >> SHA256SUMS && sort -u -o SHA256SUMS SHA256SUMS )
 
 echo
+echo "EDITION=$EDITION APP_ID=$APP_ID"
 echo "APK_PATH=$DIST/$APK_NAME"
 echo "APK_SHA256=$SHA256"
 echo "SIGNED=$SIGNED"

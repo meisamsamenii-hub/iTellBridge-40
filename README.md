@@ -1,13 +1,13 @@
-# Samen Pro 9.1 — پل ارتباطی دو گوشی (Host + Client)
+# Samen Pro 10.6 — دو اپلیکیشن مستقل (Bridge Lite + Main)
 
-یک APK واحد برای هر دو گوشی:
+دو APK جدا از یک کد و یک پروتکل ساخته می‌شود. نقش هر نسخه ثابت است:
 
-| نقش | دستگاه | کار |
-|---|---|---|
-| **Host (گوشی اول)** | Samsung Galaxy J2 SM-J200F — Android 5.1 / API 22 — Exynos 3475 — Root | سیم‌کارت، تماس، پیامک، مخاطبین و صدا روی این گوشی است |
-| **Client (گوشی دوم)** | Samsung Galaxy S26 Ultra SM-S948B | کنترل تماس/پیامک مخاطبین و پخش صدای تماس از سیم‌کارت J2 |
+| نسخه | دستگاه | بستهٔ برنامه | کار |
+|---|---|---|---|
+| **Samen Pro Bridge Lite** | Samsung Galaxy J2 SM-J200F — Android 5.1 / API 22 — Exynos 3475 — Root | `com.bridge.itell.lite` | سیم‌کارت، تماس، پیامک، مخاطبین و صدا روی این گوشی است |
+| **Samen Pro Main** | Samsung Galaxy S26 Ultra SM-S948B | `com.bridge.itell` | شماره‌گیر، تماس‌ها، پیامک، مخاطبین و پخش صدای تماس سیم‌کارت J2 |
 
-هنگام اولین اجرا نقش انتخاب می‌شود و در `RoleOnboardingManager` ذخیره می‌ماند. تغییر نقش از «بیشتر → تنظیمات → بازنشانی نقش» انجام می‌شود.
+جزئیات کامل: [docs/TWO-APPS.md](docs/TWO-APPS.md)
 
 ---
 
@@ -51,14 +51,18 @@ bash build-check.sh          # خروجی: /tmp/ab/build.log و APK در /tmp/ab
 adb install -r SamenPro-9.1.0-release.apk
 ```
 
-`minSdk=21`، `targetSdk=34`، پکیج `com.bridge.itell`.
+```bash
+bash scripts/build-all.sh   # هر دو نسخه؛ متغیرها مثل scripts/build-apk.sh
+```
+
+`minSdk=21`، `targetSdk=34`. نام بسته: Main = `com.bridge.itell`، Bridge Lite = `com.bridge.itell.lite`.
 
 ---
 
 ## راه‌اندازی
 
-1. **J2 (گوشی اول):** نصب APK → نقش «گوشی اول» → دادن مجوزها (تماس، پیامک، مخاطبین، میکروفون) → Root را به SuperSU اجازه دهید → هات‌اسپات یا Wi‑Fi مشترک.
-2. **S26 (گوشی دوم):** نصب APK → نقش «گوشی دوم» → اتصال از «مدیریت اتصال» (اسکن/IP دستی) یا Bluetooth.
+1. **J2 (گوشی اول):** نصب **Bridge Lite** → دادن مجوزها (تماس، پیامک، مخاطبین، میکروفون) → Root را به SuperSU اجازه دهید → هات‌اسپات یا Wi‑Fi مشترک.
+2. **S26 (گوشی دوم):** نصب **Main** → اتصال از «مدیریت اتصال» (اسکن/IP دستی) یا Bluetooth.
 3. **همگام‌سازی اولیه:** «بیشتر → همگام‌سازی کامل».
 4. **بررسی سلامت:** «بیشتر → وضعیت مجوزها و سرویس‌ها» (مجوزها، سرویس‌ها، باتری، آخرین خطا، لایسنس).
 

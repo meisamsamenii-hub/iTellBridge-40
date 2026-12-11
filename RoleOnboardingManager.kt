@@ -27,6 +27,12 @@ class RoleOnboardingManager(private val context: Context) {
 
     fun getSavedRole(): Int = prefs.getInt("device_role", ROLE_UNSET)
 
+    /**
+     * نقش این نصب را نسخهٔ ساخت تعیین می‌کند، نه کاربر:
+     * Bridge Lite همیشه گوشی اول (Host) و Main همیشه گوشی دوم (Client) است.
+     */
+    fun getEffectiveRole(): Int = if (Edition.IS_LITE) ROLE_HOST else ROLE_CLIENT
+
     fun setRole(role: Int) {
         prefs.edit().putInt("device_role", role).apply()
     }
@@ -55,7 +61,7 @@ class RoleOnboardingManager(private val context: Context) {
         }
 
         val badge = TextView(context).apply {
-            text = "Samen Pro 9.0"
+            text = Edition.LABEL
             textSize = 13f
             setTextColor(colCyan)
             setTypeface(null, Typeface.BOLD)
