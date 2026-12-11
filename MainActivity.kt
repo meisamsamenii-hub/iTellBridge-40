@@ -347,7 +347,8 @@ class MainActivity : AppCompatActivity() {
      * در مکالمه فعال مصرف نمی‌شود تا کنترل صدای مکالمه خراب نشود.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && callSessionActive && callSessionIncoming) {
+        val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if (isVolumeKey && callSessionActive && callSessionIncoming) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !incomingRingSilenced) {
                 silenceIncomingRingtone()
             }

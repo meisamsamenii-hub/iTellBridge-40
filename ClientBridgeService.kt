@@ -43,6 +43,8 @@ class ClientBridgeService : Service() {
     private var clientWriter: PrintWriter? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var ringtonePlayer: MediaPlayer? = null
+    private var fallbackRingtone: android.media.Ringtone? = null
+    private var ringRestoreVolume = -1
     private var callVibrator: Vibrator? = null
     private var serviceAudioFocusReq: android.media.AudioFocusRequest? = null
     @Volatile private var hasPendingIncomingCall = false
@@ -682,31 +684,84 @@ class ClientBridgeService : Service() {
         }, 2000L)
     }
 
+    /**
+     * صدای زنگ روی گوشی دوم.
+     * اگر گوشی در حالت بی‌صدا یا لرزان باشد، زنگ روی مسیر آلارم پخش می‌شود تا شنیده شود.
+     * اگر صدای مسیر زنگ صفر باشد، تا وقتی زنگ تمام نشده بالا برده می‌شود و بعد برمی‌گردد.
+     */
     private fun startRingtoneInternal() {
         if (ringtoneSilencedForCall) return
         stopRingtoneInternal()
         acquireRingAudioFocus()
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val ringerMode = try { am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL } catch (_: Exception) { AudioManager.RINGER_MODE_NORMAL }
+        val silentPhone = ringerMode != AudioManager.RINGER_MODE_NORMAL
+        val usage = if (silentPhone) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+        val streamType = if (silentPhone) AudioManager.STREAM_ALARM else AudioManager.STREAM_RING
+
+        if (!silentPhone && am != null) {
+            try {
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+                val curVol = am.getStreamVolume(AudioManager.STREAM_RING)
+                if (curVol <= 0 && maxVol > 0) {
+                    ringRestoreVolume = 0
+                    am.setStreamVolume(AudioManager.STREAM_RING, (maxVol * 6) / 10, 0)
+                }
+            } catch (_: Exception) {}
+        }
+
+        val uris = ArrayList<Uri>()
+        fun addUri(u: Uri?) { if (u != null && !uris.contains(u)) uris.add(u) }
         try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ringtonePlayer = MediaPlayer().apply {
-                setDataSource(this@ClientBridgeService, uri)
+            addUri(RingtoneManager.getDefaultUri(if (silentPhone) RingtoneManager.TYPE_ALARM else RingtoneManager.TYPE_RINGTONE))
+            addUri(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
+            addUri(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            addUri(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+        } catch (_: Exception) {}
+
+        for (uri in uris) {
+            try {
+                val player = MediaPlayer()
+                player.setDataSource(this, uri)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    setAudioAttributes(
+                    player.setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setUsage(usage)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build()
                     )
                 } else {
                     @Suppress("DEPRECATION")
-                    setAudioStreamType(AudioManager.STREAM_RING)
+                    player.setAudioStreamType(streamType)
                 }
-                isLooping = true
-                prepare()
-                start()
-            }
-        } catch (_: Exception) {
+                player.isLooping = true
+                player.setVolume(1f, 1f)
+                player.prepare()
+                player.start()
+                if (player.isPlaying) {
+                    ringtonePlayer = player
+                    break
+                }
+                player.release()
+            } catch (_: Exception) {}
+        }
+
+        if (ringtonePlayer == null && uris.isNotEmpty()) {
+            try {
+                val r = RingtoneManager.getRingtone(this, uris[0])
+                @Suppress("DEPRECATION")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    r.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(usage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                } else {
+                    @Suppress("DEPRECATION")
+                    r.streamType = streamType
+                }
+                r?.play()
+                fallbackRingtone = r
+            } catch (_: Exception) {}
         }
         try {
             @Suppress("DEPRECATION")
@@ -737,10 +792,22 @@ class ClientBridgeService : Service() {
         }
         ringtonePlayer = null
         try {
+            fallbackRingtone?.stop()
+        } catch (_: Exception) {
+        }
+        fallbackRingtone = null
+        try {
             callVibrator?.cancel()
         } catch (_: Exception) {
         }
         callVibrator = null
+        if (ringRestoreVolume >= 0) {
+            try {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                am.setStreamVolume(AudioManager.STREAM_RING, ringRestoreVolume, 0)
+            } catch (_: Exception) {}
+            ringRestoreVolume = -1
+        }
     }
 
     private fun handleBackgroundEvent(json: JSONObject) {
