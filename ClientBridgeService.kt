@@ -188,6 +188,23 @@ class ClientBridgeService : Service() {
         ConnectionManager.onLog = { m -> onLog?.invoke("CM: $m") }
         ConnectionManager.setPingSender { sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString()) }
         ConnectionManager.setHeartbeatFailedHandler { onLog?.invoke("CM heartbeat failed -> disconnectSocket"); disconnectSocket() }
+        // بدون این اتصال‌دهنده، پس از قطع شدن هیچ تلاشی برای برگشت انجام نمی‌شد.
+        ConnectionManager.setReconnectAttempter {
+            if (!isRunning || userManuallyDisconnected) {
+                ConnectionManager.cancelReconnect()
+                return@setReconnectAttempter
+            }
+            thread(name = "SamenReconnect") {
+                onLog?.invoke("تلاش اتصال مجدد (IP=${targetHostIp.ifBlank { "—" }})")
+                val ipOk = targetHostIp.isNotBlank() && try { connectOnce(targetHostIp) } catch (_: Exception) { false }
+                if (!ipOk) {
+                    if (targetBtMac.isNotBlank()) {
+                        try { connectOnceBluetooth(targetBtMac) } catch (_: Exception) {}
+                    }
+                    if (!isConnected) ConnectionManager.onReconnectFailure()
+                }
+            }
+        }
     }
 
     private fun startBackgroundHostDiscovery() {
