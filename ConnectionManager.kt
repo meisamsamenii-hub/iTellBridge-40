@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object ConnectionManager {
 
-    enum class State { DISCONNECTED, DISCOVERING, CONNECTING, CONNECTED, RECONNECTING }
+    enum class State { DISCONNECTED, DISCOVERING, CONNECTING, AUTHENTICATING, CONNECTED, DEGRADED, RECONNECTING, SWITCHING_TRANSPORT, ERROR }
 
     enum class TransportType { NONE, WIFI, HOTSPOT, BLUETOOTH }
 
@@ -176,6 +176,26 @@ object ConnectionManager {
         startHeartbeat()
     }
 
+    fun onAuthenticating(endpoint: Endpoint, t: TransportType) {
+        onLog?.invoke("onAuthenticating endpoint=$endpoint transport=$t")
+        setState(State.AUTHENTICATING, t)
+    }
+
+    fun onDegraded(reason: String) {
+        onLog?.invoke("onDegraded reason=$reason")
+        if (state == State.CONNECTED) setState(State.DEGRADED)
+    }
+
+    fun onSwitchingTransport(t: TransportType) {
+        onLog?.invoke("onSwitchingTransport -> $t")
+        setState(State.SWITCHING_TRANSPORT, t)
+    }
+
+    fun onError(code: String) {
+        onLog?.invoke("onError code=$code")
+        setState(State.ERROR)
+    }
+
     fun onDisconnected() {
         onLog?.invoke("onDisconnected (state=$state)")
         stopHeartbeat()
@@ -208,5 +228,5 @@ object ConnectionManager {
 
     // ---------- Transport priority ----------
     fun transportPriority(): List<TransportType> =
-        listOf(TransportType.BLUETOOTH, TransportType.WIFI, TransportType.HOTSPOT)
+        listOf(TransportType.WIFI, TransportType.HOTSPOT, TransportType.BLUETOOTH)
 }
