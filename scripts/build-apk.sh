@@ -41,6 +41,22 @@ case "$VARIANT" in
   *) echo "VARIANT نامعتبر: $VARIANT (debug یا release)" >&2; exit 2 ;;
 esac
 
+# BUNDLE=yes خروجی AAB می‌سازد (برای Google Play Console).
+BUNDLE="${BUNDLE:-no}"
+if [ "$BUNDLE" = "yes" ]; then
+  [ "$VARIANT" = "release" ] || { echo "BUNDLE فقط با VARIANT=release معنا دارد" >&2; exit 2; }
+  GRADLE_TASK="bundleRelease"
+  ARTIFACT_EXT="aab"
+else
+  ARTIFACT_EXT="apk"
+fi
+
+# نسخه ابزارها؛ با متغیر محیطی قابل تغییر است.
+AGP_VERSION="${AGP_VERSION:-8.9.2}"
+KOTLIN_VERSION="${KOTLIN_VERSION:-2.1.20}"
+COMPILE_SDK="${COMPILE_SDK:-36}"
+TARGET_SDK="${TARGET_SDK:-36}"
+
 EDITION="${EDITION:-main}"
 case "$EDITION" in
   lite)
@@ -120,10 +136,10 @@ rootProject.name = "SamenPro"
 include(":app")
 EOF
 
-cat > "$WORK/build.gradle.kts" << 'EOF'
+cat > "$WORK/build.gradle.kts" << EOF
 plugins {
-    id("com.android.application") version "8.5.2" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+    id("com.android.application") version "${AGP_VERSION}" apply false
+    id("org.jetbrains.kotlin.android") version "${KOTLIN_VERSION}" apply false
 }
 EOF
 
@@ -143,12 +159,12 @@ plugins {
 
 android {
     namespace = "com.bridge.itell"
-    compileSdk = 34
+    compileSdk = ${COMPILE_SDK}
 
     defaultConfig {
         applicationId = "${APP_ID}"
         minSdk = 21
-        targetSdk = 34
+        targetSdk = ${TARGET_SDK}
         versionCode = ${VERSION_CODE}
         versionName = "${VERSION_NAME}"
     }
@@ -206,21 +222,38 @@ EOF
 echo "==> gradle $GRADLE_TASK (version=$VERSION_NAME/$VERSION_CODE variant=$VARIANT)"
 ( cd "$WORK" && gradle "$GRADLE_TASK" --no-daemon )
 
-SRC_APK="$(find "$WORK/app/build/outputs/apk/$VARIANT" -name '*.apk' | head -1)"
-[ -n "$SRC_APK" ] || { echo "APK ساخته نشد" >&2; exit 4; }
+if [ "$BUNDLE" = "yes" ]; then
+  SRC_APK="$(find "$WORK/app/build/outputs/bundle/release" -name '*.aab' | head -1)"
+else
+  SRC_APK="$(find "$WORK/app/build/outputs/apk/$VARIANT" -name '*.apk' | head -1)"
+fi
+[ -n "$SRC_APK" ] || { echo "فایل خروجی ساخته نشد" >&2; exit 4; }
 
 # --- 3) بررسی امضا --------------------------------------------------------
-APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
 SIGNER_SHA256=""
 SIGNED="no"
-if [ -n "$APKSIGNER" ]; then
-  if "$APKSIGNER" verify --verbose --print-certs "$SRC_APK" > /tmp/apksigner_out.txt 2>&1; then
+if [ "$ARTIFACT_EXT" = "aab" ]; then
+  JARSIGNER="$JAVA_HOME/bin/jarsigner"
+  [ -x "$JARSIGNER" ] || JARSIGNER="$(command -v jarsigner || true)"
+  if [ -n "$JARSIGNER" ] && "$JARSIGNER" -verify "$SRC_APK" > /tmp/jarsigner_out.txt 2>&1; then
     SIGNED="yes"
-  else
-    SIGNED="no"
   fi
-  grep -vE "^WARNING: META-INF" /tmp/apksigner_out.txt | tail -20 || true
-  SIGNER_SHA256="$(grep -i "certificate SHA-256 digest" /tmp/apksigner_out.txt | head -1 | sed 's/.*digest: *//' | tr -d '\r')"
+  grep -i "verified\|unsigned\|error" /tmp/jarsigner_out.txt | head -5 || true
+  KEYTOOL="$JAVA_HOME/bin/keytool"
+  [ -x "$KEYTOOL" ] || KEYTOOL="$(command -v keytool || true)"
+  CERT_SHA=$("$KEYTOOL" -printcert -jarfile "$SRC_APK" 2>/dev/null | grep -m1 'SHA256:' | sed 's/.*SHA256: *//' | tr -d '\r' || true)
+  SIGNER_SHA256="$CERT_SHA"
+else
+  APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+  if [ -n "$APKSIGNER" ]; then
+    if "$APKSIGNER" verify --verbose --print-certs "$SRC_APK" > /tmp/apksigner_out.txt 2>&1; then
+      SIGNED="yes"
+    else
+      SIGNED="no"
+    fi
+    grep -vE "^WARNING: META-INF" /tmp/apksigner_out.txt | tail -20 || true
+    SIGNER_SHA256="$(grep -i "certificate SHA-256 digest" /tmp/apksigner_out.txt | head -1 | sed 's/.*digest: *//' | tr -d '\r')"
+  fi
 fi
 
 if [ "$VARIANT" = "release" ] && [ "$SIGNED" != "yes" ]; then
@@ -237,7 +270,7 @@ fi
 # --- 4) بسته‌بندی ---------------------------------------------------------
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
-APK_NAME="SamenPro-${EDITION_TAG}-${VERSION_NAME}-${VARIANT}-${DATE_UTC}-${GIT_SHA}.apk"
+APK_NAME="SamenPro-${EDITION_TAG}-${VERSION_NAME}-${VARIANT}-${DATE_UTC}-${GIT_SHA}.${ARTIFACT_EXT}"
 cp "$SRC_APK" "$DIST/$APK_NAME"
 SHA256="$(sha256sum "$DIST/$APK_NAME" | awk '{print $1}')"
 SIZE="$(stat -c%s "$DIST/$APK_NAME")"

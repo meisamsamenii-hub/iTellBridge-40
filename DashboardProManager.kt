@@ -397,24 +397,7 @@ class DashboardProManager(
         }
         root.addView(latestOtpTv)
 
-        // ---------- Quick actions ----------
-        root.addView(sectionHeader("دسترسی سریع"))
-        val quickScroll = android.widget.HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        val quickRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        quickRow.addView(quickAction("تماس‌ها", "سابقه تماس", IOS27.Icon.CALLS) { onOpenTab(1) })
-        quickRow.addView(quickAction("شماره‌گیر", "تماس و USSD", IOS27.Icon.DIALER) { onOpenTab(2) })
-        quickRow.addView(quickAction("پیامک", "گفتگو و گروهی", IOS27.Icon.SMS) { onOpenTab(3) })
-        quickRow.addView(quickAction("مخاطبین", "همگام‌سازی و جستجو", IOS27.Icon.CONTACTS) { onOpenTab(4) })
-        quickRow.addView(quickAction("تنظیمات", "صدا، شبکه و نمایش", IOS27.Icon.MORE) { onOpenSettingsMenu() })
-        quickScroll.addView(quickRow)
-        root.addView(quickScroll)
-
+        // بخش «دسترسی سریع» طبق درخواست کاربر حذف شد تا صفحهٔ اصلی خلوت بماند.
         scroll.addView(root)
         return scroll
     }

@@ -623,6 +623,9 @@ class CallAudioRouter(
         } catch (_: Exception) {}
     }
 
+    /** آیا هندزفری بلوتوث برای مکالمه وصل است؟ (برای انتخاب خودکار مسیر صدا) */
+    fun hasBluetoothHeadset(): Boolean = isBluetoothHeadsetConnected()
+
     private fun isBluetoothHeadsetConnected(): Boolean {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

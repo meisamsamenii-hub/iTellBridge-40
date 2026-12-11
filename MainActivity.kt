@@ -27,6 +27,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.*
@@ -205,6 +207,7 @@ class MainActivity : AppCompatActivity() {
             }
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+        applySystemBarInsets(rootFrame)
 
         // قفل فعال‌سازی: تا وقتی کد درست وارد نشود، هیچ بخشی از برنامه باز نمی‌شود.
         if (!licenseManager.isActivated()) {
@@ -310,6 +313,19 @@ class MainActivity : AppCompatActivity() {
         }
         @Suppress("DEPRECATION")
         super.onBackPressed()
+    }
+
+    /**
+     * از اندروید ۱۵ به بعد (targetSdk 35+) پنجره تمام‌صفحه است و محتوا زیر
+     * نوار وضعیت می‌رود. این تابع فضای نوارها را به‌صورت padding اضافه می‌کند.
+     */
+    private fun applySystemBarInsets(target: View) {
+        ViewCompat.setOnApplyWindowInsetsListener(target) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(0, bars.top, 0, bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(target)
     }
 
     private fun applyLockScreenFlags() {
@@ -788,7 +804,8 @@ class MainActivity : AppCompatActivity() {
                 contactsManager.getContacts()
                     .filter { it.name.contains(q, true) || it.phone.contains(q, true) }
                     .map { Pair(it.name, it.phone) }
-            }
+            },
+            onSaveContact = { num -> saveContactFromCallLog(num) }
         )
         return callLogPro.buildRootView()
     }
@@ -1174,7 +1191,7 @@ class MainActivity : AppCompatActivity() {
         contactsListContainer.addView(card)
     }
 
-    private fun showAddContactDialog() {
+    private fun showAddContactDialog(prefillPhone: String = "") {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
@@ -1191,6 +1208,7 @@ class MainActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_PHONE
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
+        if (prefillPhone.isNotBlank()) phoneEt.setText(prefillPhone)
         layout.addView(nameEt)
         layout.addView(phoneEt)
         AlertDialog.Builder(this)
@@ -1392,17 +1410,12 @@ class MainActivity : AppCompatActivity() {
         })
         row.addView(info)
 
-        val smsBtn = IOS27.iconButton(this, IOS27.Icon.SMS, 17, IOS27.accent(this), IOS27.tinted(this, IOS27.ACCENT, 19, 0x22))
-        smsBtn.contentDescription = "ارسال پیامک به ${c.name}"
-        smsBtn.setOnClickListener {
-            switchTab(3)
-            if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
+        // آیکون‌های پیامک و تماس از ردیف حذف شدند؛ همهٔ کارها با لمس طولانی باز می‌شود.
+        row.setOnLongClickListener {
+            row.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            showContactActions(c)
+            true
         }
-        row.addView(smsBtn)
-        val callBtn = IOS27.iconButton(this, IOS27.Icon.PHONE, 17, IOS27.success(this), IOS27.tinted(this, IOS27.SUCCESS, 19, 0x22))
-        callBtn.contentDescription = "تماس با ${c.name}"
-        callBtn.setOnClickListener { makeRemoteCall(c.phone) }
-        row.addView(callBtn)
         IOS27.press(row)
         return row
     }
@@ -1534,6 +1547,42 @@ class MainActivity : AppCompatActivity() {
             .setView(box)
             .setNegativeButton("بستن", null)
             .show()
+    }
+
+    /** منوی لمس طولانی روی مخاطب — تماس، پیامک، ویرایش و حذف. */
+    private fun showContactActions(c: ContactItem) {
+        val options = arrayOf("تماس", "پیامک", "ویرایش", "حذف")
+        AlertDialog.Builder(this)
+            .setTitle(c.name)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> makeRemoteCall(c.phone)
+                    1 -> {
+                        switchTab(3)
+                        if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
+                    }
+                    2 -> showEditContactDialog(c.name, c.phone)
+                    3 -> AlertDialog.Builder(this)
+                        .setTitle("حذف مخاطب")
+                        .setMessage("«${c.name}» حذف شود؟")
+                        .setPositiveButton("حذف") { _, _ ->
+                            contactsManager.deleteContact(c.phone)
+                            contactsLastSig = ""
+                            refreshContactsUI(if (::contactSearchInput.isInitialized) contactSearchInput.text.toString() else "")
+                            Toast.makeText(this, "مخاطب حذف شد", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("لغو", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("بستن", null)
+            .show()
+    }
+
+    /** ذخیره یا ویرایش شماره‌ای که از سابقه تماس آمده است. */
+    private fun saveContactFromCallLog(number: String) {
+        val existing = contactsManager.getContacts().lastOrNull { it.phone == number }
+        if (existing != null) showEditContactDialog(existing.name, existing.phone) else showAddContactDialog(number)
     }
 
     private fun showEditContactDialog(name: String, phone: String) {
@@ -1743,7 +1792,13 @@ class MainActivity : AppCompatActivity() {
         if (::inCallDuplexTv.isInitialized) {
             inCallDuplexTv.text = if (bluetoothHeadsetMode) "🎧 حالت هندزفری بلوتوث" else "🎙️ صدای دوطرفه وای‌فای"
         }
-        applyInCallAudioRoute(if (bluetoothHeadsetMode) CallAudioRouter.ROUTE_BLUETOOTH else CallAudioRouter.ROUTE_EARPIECE)
+        // پیش‌فرض تماس: صحبت از گوشی. اگر هندزفری بلوتوث وصل باشد، خودکار روی آن می‌رود.
+        val startRoute = if (bluetoothHeadsetMode || callAudioRouter?.hasBluetoothHeadset() == true) {
+            CallAudioRouter.ROUTE_BLUETOOTH
+        } else {
+            CallAudioRouter.ROUTE_EARPIECE
+        }
+        applyInCallAudioRoute(startRoute)
         if (::inCallWaitingPanel.isInitialized) inCallWaitingPanel.visibility = View.GONE
         if (::inCallOverlay.isInitialized) inCallOverlay.visibility = View.VISIBLE
         if (::activeCallBar.isInitialized) activeCallBar.visibility = View.GONE
@@ -2399,18 +2454,35 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(16), dp(20), dp(12))
         }
         val stepsText = """
-            گام ۱ — راه‌اندازی گوشی اول (دارای سیم‌کارت):
-            • برنامه را نصب کرده و نقش «گوشی اول (میزبان)» را انتخاب کنید.
-            • تمام مجوزهای پیامک، تماس و مخاطبین را Allow کنید.
-            • برای اجرای کدهای USSD، از منوی ⚙️ تنظیمات گزینه «فعال‌سازی خواندن کدهای USSD» را زده و تیک Samen Pro را روشن کنید.
+            ۱) پیش از نصب
+            • روی گوشی اول «Bridge Lite» و روی گوشی دوم «Samen Pro Main» نصب می‌شود.
+            • هر دو گوشی را به یک شبکهٔ وای‌فای وصل کنید. هات‌اسپات گوشی اول هم کار می‌کند.
+            • روی گوشی اول، دادهٔ موبایل را روشن نگه دارید؛ تماس و پیامک از سیم‌کارت همان گوشی می‌رود.
 
-            گام ۲ — اتصال سریع گوشی دوم (اصلی):
-            • هر دو گوشی را به یک وای‌فای یا هات‌اسپات وصل کنید (یا بلوتوث دو گوشی را جفت کنید).
-            • برنامه را در گوشی دوم باز کرده و نقش «گوشی دوم (اصلی)» را بزنید.
-            • می‌توانید از ⚙️ تنظیمات ← «اسکن QR / کد اتصال سریع» در کمتر از ۲ ثانیه متصل شوید.
+            ۲) راه‌اندازی گوشی اول (Bridge Lite)
+            • برنامه را باز کنید. نقش این نسخه ثابت است: میزبان سیم‌کارت.
+            • مجوزهای پیامک، تماس، مخاطبین و میکروفون را Allow کنید.
+            • برای کدهای USSD، در تنظیمات گوشی سرویس دسترس‌پذیری Samen Pro را روشن کنید.
+            • دکمهٔ «شروع میزبانی» را بزنید. نشانی IP و کد اتصال روی صفحه می‌آید.
 
-            گام ۳ — فعال‌سازی تماس از اپ تلفن خود گوشی:
-            • در گوشی دوم (اندروید ۱۰ به بالا)، از ⚙️ تنظیمات گزینه «اتصال به اپ تلفن گوشی» را انتخاب کنید تا با شماره‌گیر خود گوشی هم تماس بگیرید.
+            ۳) اتصال گوشی دوم (Main)
+            • برنامه را باز کنید و «اتصال به گوشی اول» را بزنید.
+            • کد QR گوشی اول را اسکن کنید، یا IP و کد اتصال را دستی وارد کنید.
+            • وقتی وضعیت «متصل» شد، تماس، پیامک و مخاطبین گوشی اول روی این گوشی می‌آید.
+
+            ۴) تماس و صدا
+            • پیش‌فرض هر تماس روی «گوشی» است؛ یعنی صدا از گوشِ گوشی می‌آید.
+            • اگر هندزفری بلوتوث وصل شود، برنامه خودکار روی هندزفری می‌رود.
+            • در صفحهٔ تماس، دکمه‌های «گوشی»، «بلندگو» و «بلوتوث» مسیر صدا را دستی عوض می‌کنند.
+
+            ۵) اگر اتصال قطع شد
+            • هر دو گوشی را روی یک شبکه نگه دارید و حالت خواب عمیق باتری را برای برنامه خاموش کنید.
+            • در صفحهٔ اصلی دکمهٔ «اتصال مجدد» را بزنید.
+            • اگر باز وصل نشد، هر دو برنامه را ببندید و دوباره باز کنید.
+
+            ۶) نکتهٔ امنیتی
+            • دادهٔ تماس و پیامک فقط بین دو گوشی خود شما جابه‌جا می‌شود.
+            • رمز اتصال را به کسی ندهید. هر کسی آن را داشته باشد می‌تواند وصل شود.
         """.trimIndent()
         box.addView(TextView(this).apply {
             text = stepsText

@@ -33,7 +33,8 @@ class CallLogProManager(
     private val onRequestSync: () -> Unit,
     private val resolveContactName: (String) -> String?,
     private val searchContacts: (String) -> List<Pair<String, String>>,
-    private val onSmsToNumber: (String) -> Unit = {}
+    private val onSmsToNumber: (String) -> Unit = {},
+    private val onSaveContact: (String) -> Unit = {}
 ) {
 
     data class CallItem(
@@ -606,7 +607,7 @@ class CallLogProManager(
                 setOnClickListener { if (selectionMode) toggleSelection(item) else showCallDetails(item) }
                 setOnLongClickListener {
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    if (!selectionMode) enterSelection(item) else toggleSelection(item)
+                    if (selectionMode) toggleSelection(item) else showRowActions(item)
                     true
                 }
             }
@@ -1017,6 +1018,32 @@ class CallLogProManager(
         })
         android.app.AlertDialog.Builder(context)
             .setView(box)
+            .setNegativeButton("بستن", null)
+            .show()
+    }
+
+    /** منوی لمس طولانی تماس — تماس، پیامک، ذخیره، ویرایش، انتخاب چندتایی، حذف. */
+    private fun showRowActions(item: CallItem) {
+        val savedName = item.name.ifBlank { resolveContactName(item.number) ?: "" }
+        val options = arrayOf(
+            "تماس با این شماره",
+            "ارسال پیامک",
+            "ذخیره در مخاطبین",
+            "ویرایش یا تغییر نام",
+            "انتخاب چندتایی",
+            "حذف از سابقه"
+        )
+        android.app.AlertDialog.Builder(context)
+            .setTitle(if (savedName.isNotBlank()) "$savedName — ${formatLtrPhone(item.number)}" else formatLtrPhone(item.number))
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> onDial(item.number)
+                    1 -> onSmsToNumber(item.number)
+                    2, 3 -> onSaveContact(item.number)
+                    4 -> enterSelection(item)
+                    5 -> confirmDelete(item)
+                }
+            }
             .setNegativeButton("بستن", null)
             .show()
     }
