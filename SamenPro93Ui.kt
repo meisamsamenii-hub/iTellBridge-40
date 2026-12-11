@@ -162,12 +162,15 @@ object SamenPro93Ui {
             fun need(perm: String) {
                 if (androidx.core.content.ContextCompat.checkSelfPermission(activity, perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) needed.add(perm)
             }
-            need(android.Manifest.permission.READ_CALL_LOG)
             need(android.Manifest.permission.READ_CONTACTS)
-            need(android.Manifest.permission.SEND_SMS)
             need(android.Manifest.permission.READ_PHONE_STATE)
             need(android.Manifest.permission.ANSWER_PHONE_CALLS)
-            need(android.Manifest.permission.READ_SMS)
+            // نسخهٔ Main مجوز SMS و Call Log ندارد؛ درخواست آن بی‌فایده است.
+            if (Edition.IS_LITE) {
+                need(android.Manifest.permission.READ_CALL_LOG)
+                need(android.Manifest.permission.SEND_SMS)
+                need(android.Manifest.permission.READ_SMS)
+            }
             if (needed.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 activity.requestPermissions(needed.toTypedArray(), 9301)
             }

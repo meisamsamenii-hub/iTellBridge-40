@@ -723,7 +723,14 @@ class MainActivity : AppCompatActivity() {
     private fun requestBatteryUnrestricted() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")))
+                if (Edition.IS_LITE) {
+                    // مجوز REQUEST_IGNORE_BATTERY_OPTIMIZATIONS فقط در نسخهٔ گوشی اول است.
+                    startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")))
+                } else {
+                    // گوشی دوم این مجوز را ندارد؛ صفحهٔ فهرست برنامه‌ها باز می‌شود.
+                    startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    Toast.makeText(this, "Samen Pro Main را پیدا کنید و «بدون محدودیت» را انتخاب کنید", Toast.LENGTH_LONG).show()
+                }
             } catch (_: Exception) {}
         }
     }
@@ -2263,16 +2270,21 @@ class MainActivity : AppCompatActivity() {
         sb.append("نقش فعال: ${if (deviceRole == RoleOnboardingManager.ROLE_HOST) "گوشی اول (Host)" else "گوشی دوم (Client)"}\n\n")
 
         sb.append("— مجوزها —\n")
-        val perms = listOf(
+        val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CONTACTS,
-            Manifest.permission.READ_SMS,
-            Manifest.permission.SEND_SMS,
-            Manifest.permission.RECEIVE_SMS,
             Manifest.permission.CAMERA
         )
+        if (Edition.IS_LITE) {
+            perms.addAll(listOf(
+                Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.READ_SMS,
+                Manifest.permission.SEND_SMS,
+                Manifest.permission.RECEIVE_SMS
+            ))
+        }
         val missing = ArrayList<String>()
         for (p in perms) {
             val ok = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -2869,11 +2881,18 @@ class MainActivity : AppCompatActivity() {
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     private fun requestAllPermissions() {
+        // نسخهٔ Main مجوز SMS و Call Log ندارد (AndroidManifest.main.xml)؛
+        // درخواست مجوزی که در manifest نیست فقط رد می‌شود و پیام اضافه نشان می‌دهد.
         val perms = mutableListOf(
-            Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
-            Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG,
+            Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA
         )
+        if (Edition.IS_LITE) {
+            perms.addAll(listOf(
+                Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS,
+                Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG
+            ))
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) perms.add(Manifest.permission.ANSWER_PHONE_CALLS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
@@ -2908,6 +2927,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestDefaultSmsRole() {
+        if (!Edition.IS_LITE) {
+            Toast.makeText(this, "پیامک روی گوشی اول مدیریت می‌شود؛ این گوشی به نقش برنامهٔ پیامک نیاز ندارد.", Toast.LENGTH_LONG).show()
+            return
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val rm = getSystemService(android.app.role.RoleManager::class.java)

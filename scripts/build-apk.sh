@@ -49,6 +49,7 @@ case "$EDITION" in
     OTHER_LABEL="Samen Pro Main"
     EDITION_TAG="Bridge-Lite"
     EDITION_IS_LITE="true"
+    MANIFEST_SRC="$ROOT/AndroidManifest.xml"
     ;;
   main)
     APP_ID="com.bridge.itell"
@@ -56,6 +57,7 @@ case "$EDITION" in
     OTHER_LABEL="Samen Pro Bridge Lite"
     EDITION_TAG="Main"
     EDITION_IS_LITE="false"
+    MANIFEST_SRC="$ROOT/AndroidManifest.main.xml"
     ;;
   *) echo "EDITION نامعتبر: $EDITION (lite یا main)" >&2; exit 2 ;;
 esac
@@ -88,7 +90,7 @@ KTEOF
 [ -f "$ROOT/assets/tinymix" ] && cp "$ROOT/assets/tinymix" "$WORK/app/src/main/assets/tinymix"
 [ -f "$ROOT/assets/tinycap" ] && cp "$ROOT/assets/tinycap" "$WORK/app/src/main/assets/tinycap"
 [ -f "$ROOT/assets/tinyplay" ] && cp "$ROOT/assets/tinyplay" "$WORK/app/src/main/assets/tinyplay"
-cp "$ROOT/AndroidManifest.xml" "$WORK/app/src/main/"
+cp "$MANIFEST_SRC" "$WORK/app/src/main/AndroidManifest.xml"
 
 # برچسب آیکون و نام برنامه در منوی گوشی
 sed -i "s|android:label=\"Samen Pro\"|android:label=\"${APP_LABEL}\"|" "$WORK/app/src/main/AndroidManifest.xml"
