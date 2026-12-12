@@ -18,6 +18,16 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/** Process.isAlive() only exists since Java 8 (API 26). On older Android (API 22) it throws NoSuchMethodError. */
+private fun Process.isAliveCompat(): Boolean {
+    return try {
+        exitValue()
+        false
+    } catch (_: IllegalThreadStateException) {
+        true
+    }
+}
+
 /**
  * Samen Pro 9.1 — ضبط واقعی صدای مخاطب (Downlink) روی گوشی اول.
  *
@@ -448,7 +458,7 @@ class DownlinkCapture(
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (ready) return true
                 if (failure != null) break
-                if (!p.isAlive) {
+                if (!p.isAliveCompat()) {
                     // process exited; wait a bit for stderr to be captured
                     try { Thread.sleep(200) } catch (_: Throwable) {}
                     break
@@ -518,7 +528,7 @@ class DownlinkCapture(
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (ready) return true
                 if (failure != null) break
-                if (!p.isAlive) {
+                if (!p.isAliveCompat()) {
                     try { Thread.sleep(200) } catch (_: Throwable) {}
                     break
                 }
@@ -567,9 +577,9 @@ class DownlinkCapture(
             try { proc?.destroy() } catch (_: Throwable) {}
             try {
                 val p = proc
-                if (p != null && p.isAlive) {
+                if (p != null && p.isAliveCompat()) {
                     p.waitFor(300, TimeUnit.MILLISECONDS)
-                    if (p.isAlive) p.destroy()
+                    if (p.isAliveCompat()) p.destroy()
                 }
             } catch (_: Throwable) {}
             stdout = null
@@ -617,7 +627,7 @@ class DownlinkCapture(
                     alsaStderr = sb.toString()
                 }
                 Thread.sleep(300)
-                if (!p.isAlive) {
+                if (!p.isAliveCompat()) {
                     failure = failure ?: "فرآیند tinycap خارج شد"
                     false
                 } else {
@@ -653,9 +663,9 @@ class DownlinkCapture(
             try { proc?.destroy() } catch (_: Throwable) {}
             try {
                 val p = proc
-                if (p != null && p.isAlive) {
+                if (p != null && p.isAliveCompat()) {
                     p.waitFor(300, TimeUnit.MILLISECONDS)
-                    if (p.isAlive) p.destroy()
+                    if (p.isAliveCompat()) p.destroy()
                 }
             } catch (_: Throwable) {}
             stdout = null
