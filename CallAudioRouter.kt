@@ -1523,8 +1523,9 @@ class CallAudioRouter(
         wifiLock = null
 
         if (rootAudioInjected) {
-            enableRootIncallInjection(false)
+            try { enableRootIncallInjection(false) } catch (_: Exception) {}
         }
+        rootAudioInjected = false
 
         if (isHostMode && prevHostVoiceVolume >= 0) {
             try {

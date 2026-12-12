@@ -74,7 +74,6 @@ object MediaPlaybackGuard {
                             .build()
                         // یک درخواست گذرا برای مسدود کردن Resume خودکار، سپس آزادسازی.
                         am.requestAudioFocus(req)
-                        Thread.sleep(300)
                         am.abandonAudioFocusRequest(req)
                     } catch (_: Throwable) {}
                 } else {

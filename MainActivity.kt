@@ -344,8 +344,12 @@ class MainActivity : AppCompatActivity() {
      */
     private fun applySystemBarInsets(target: View) {
         ViewCompat.setOnApplyWindowInsetsListener(target) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(0, bars.top, 0, bars.bottom)
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // When the soft keyboard is open, pad the bottom by the IME height so
+            // the composer stays visible; otherwise use the navigation bar height.
+            val bottom = if (ime.bottom > systemBars.bottom) ime.bottom else systemBars.bottom
+            v.setPadding(0, systemBars.top, 0, bottom)
             insets
         }
         ViewCompat.requestApplyInsets(target)

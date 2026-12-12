@@ -1081,47 +1081,72 @@ class HostBridgeService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun endCallCompat() {
-        val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-        if (tm.callState == TelephonyManager.CALL_STATE_IDLE) {
-            onHostLog?.invoke("تماس از قبل پایان یافته است.")
-            return
-        }
-        var ended = false
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
-                    val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-                    @Suppress("DEPRECATION")
-                    ended = telecom.endCall()
-                }
+            val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            if (tm.callState == TelephonyManager.CALL_STATE_IDLE) {
+                onHostLog?.invoke("تماس از قبل پایان یافته است.")
+                try { callAudioRouter?.stopCallBridge() } catch (_: Exception) {}
+                callAudioRouter = null
+                CallNetworkGuard.endCall(this, "host-end-call")
+                return
             }
-        } catch (_: Exception) {
-        }
-
-        if (!ended) {
+            var ended = false
             try {
-                val m = Class.forName(tm.javaClass.name).getDeclaredMethod("getITelephony")
-                m.isAccessible = true
-                val telephonyInterface = m.invoke(tm)
-                val endMethod = Class.forName(telephonyInterface.javaClass.name).getDeclaredMethod("endCall")
-                endMethod.invoke(telephonyInterface)
-                ended = true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+                        val telecom = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                        @Suppress("DEPRECATION")
+                        ended = telecom.endCall()
+                    }
+                }
             } catch (_: Exception) {
             }
-        }
 
-        if (!ended && tm.callState != TelephonyManager.CALL_STATE_IDLE) {
-            if (CallNotificationHelper.endCall(this)) {
-                ended = true
-            } else {
-                sendFeedback("برای قطع تماس در اندروید ۵، در تنظیمات گوشی اول مجوز پاسخ و قطع تماس را روشن کنید.")
+            if (!ended) {
+                try {
+                    val m = Class.forName(tm.javaClass.name).getDeclaredMethod("getITelephony")
+                    m.isAccessible = true
+                    val telephonyInterface = m.invoke(tm)
+                    val endMethod = Class.forName(telephonyInterface.javaClass.name).getDeclaredMethod("endCall")
+                    endMethod.invoke(telephonyInterface)
+                    ended = true
+                } catch (_: Exception) {
+                }
             }
-        }
 
-        if (ended) {
-            callAudioRouter?.stopCallBridge()
+            // Samsung/Exynos fallback: invoke ITelephony via service call transaction.
+            if (!ended) {
+                try {
+                    val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "service call phone 5"))
+                    p.waitFor()
+                    if (tm.callState == TelephonyManager.CALL_STATE_IDLE) ended = true
+                } catch (_: Exception) {
+                }
+            }
+
+            if (!ended && tm.callState != TelephonyManager.CALL_STATE_IDLE) {
+                if (CallNotificationHelper.endCall(this)) {
+                    ended = true
+                } else {
+                    sendFeedback("برای قطع تماس در اندروید ۵، در تنظیمات گوشی اول مجوز پاسخ و قطع تماس را روشن کنید.")
+                }
+            }
+
+            // Always tear down the audio bridge and reset state, even if the
+            // carrier-level call could not be ended, to avoid a stuck/crashing host.
+            try { callAudioRouter?.stopCallBridge() } catch (_: Exception) {}
             callAudioRouter = null
-            onHostLog?.invoke("تماس از گوشی دوم قطع شد.")
+            CallNetworkGuard.endCall(this, "host-end-call")
+            if (ended) {
+                onHostLog?.invoke("تماس از گوشی دوم قطع شد.")
+            } else {
+                onHostLog?.invoke("قطع تماس از گوشی دوم انجام نشد؛ پل صوتی بسته شد.")
+            }
+        } catch (e: Exception) {
+            try { callAudioRouter?.stopCallBridge() } catch (_: Exception) {}
+            callAudioRouter = null
+            try { CallNetworkGuard.endCall(this, "host-end-call") } catch (_: Exception) {}
+            sendFeedback("خطا در قطع تماس: ${e.javaClass.simpleName}: ${e.message?.take(80)}")
         }
     }
 

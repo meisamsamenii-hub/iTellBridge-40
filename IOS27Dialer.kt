@@ -177,12 +177,12 @@ class IOS27Dialer(
         }
         root.addView(keypad)
 
-        // ---------- Call + delete ----------
+        // ---------- Call + delete (fixed bottom bar, never scrolls under bottom nav) ----------
         val actionRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(16))
+            setPadding(0, dp(8), 0, dp(12))
         }
         val callBtn = FrameLayout(context).apply {
             background = IOS27.withRipple(IOS27.successFill(context, 40), 0x40FFFFFF)
@@ -220,7 +220,6 @@ class IOS27Dialer(
         })
         actionRow.addView(callBtn)
         actionRow.addView(deleteBtn)
-        root.addView(actionRow)
 
         // ---------- Recents ----------
         root.addView(IOS27.label(context, "شماره‌های اخیر").apply {
@@ -234,9 +233,23 @@ class IOS27Dialer(
         root.addView(recentsBox)
 
         scroll.addView(root)
+
+        // Keep the call/delete buttons in a fixed bar at the bottom so they
+        // never scroll under the app's bottom navigation bar.
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        scroll.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        )
+        container.addView(scroll)
+        container.addView(actionRow)
         refreshDisplay()
         refreshRecents()
-        return scroll
+        return container
     }
 
     private data class Key(val digit: String, val letters: String)
