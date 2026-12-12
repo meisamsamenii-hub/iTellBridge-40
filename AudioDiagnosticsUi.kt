@@ -255,21 +255,26 @@ object AudioDiagnosticsUi {
     private fun level(s: ShortArray, count: Int): String {
         var sum = 0.0
         var peak = 0
+        var clip = 0
         for (i in 0 until count) {
             val v = s[i].toInt()
             sum += v.toDouble() * v
             if (abs(v) > peak) peak = abs(v)
+            if (abs(v) >= 32760) clip++
         }
         val rms = sqrt(sum / count)
         val dbfs = if (rms < 1.0) -90.0 else 20 * log10(rms / 32768.0)
+        // نسبت نمونه‌های saturated (برای تشخیص clipping/نویز)
+        val clipRatio = clip.toDouble() / count.toDouble()
         val verdict = when {
             peak == 0 -> "سکوت کامل (همه صفر) — مسیر داده نمی‌دهد"
             dbfs < -50 -> "سیگنال بسیار ضعیف"
+            clipRatio > 0.05 -> "سیگنال با clipping بالا — احتمال نویز/اشباع"
             else -> "سیگنال دارد"
         }
         return String.format(
             java.util.Locale.US,
-            "OK • read=%d • peak=%d • RMS=%.1f dBFS • %s", count, peak, dbfs, verdict
+            "OK • read=%d • peak=%d • RMS=%.1f dBFS • clip=%.3f • %s", count, peak, dbfs, clipRatio, verdict
         )
     }
 
@@ -400,6 +405,14 @@ object AudioDiagnosticsUi {
                 else "نتیجه: مسیر واقعی تماس به دست نیامد؛ جریان فعلی جایگزین است ❌"
             )
             out(if (bestPeak > 0) "سیگنال دیده شد (peak=$bestPeak)" else "همه نمونه‌ها صفر بودند")
+            out(String.format(java.util.Locale.US, "指標: silenceRatio=%.2f peakStdDev=%.1f clippingRatio=%.3f (آخرین فریم)", cap.lastSilenceRatio, cap.lastPeakStdDev, cap.lastClippingRatio))
+            val verdict = when {
+                cap.isRealDownlink && cap.lastPeakStdDev > 200 && cap.lastSilenceRatio < 0.9 -> "احتمال بالا: صدای واقعی مخاطب (پیک متغیر، نه نویز ثابت)"
+                cap.isRealDownlink && cap.lastPeakStdDev <= 200 -> "احتمال پایین: پیک تقریباً ثابت — احتمالاً نویز کف، نه صدا"
+                !cap.isRealDownlink -> "بدون مسیر دیجیتال — فقط جایگزین/آکوستیک"
+                else -> "نامشخص"
+            }
+            out("ارزیابی: $verdict")
             out("--- تشخیص Helper ---")
             out("lastHelperDiagnostic=${cap.lastHelperDiagnostic}")
             out("lastCandidateResults=${cap.lastCandidateResults}")

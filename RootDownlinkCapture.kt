@@ -113,14 +113,21 @@ class DownlinkCapture(
     @Volatile var isRealDownlink: Boolean = false
         private set
 
-    @Volatile var lastPeak: Int = 0
+        @Volatile var lastPeak: Int = 0
         private set
-
     @Volatile var lastRms: Int = 0
         private set
-
     @Volatile var lastDbFs: Double = -90.0
         private set
+    @Volatile var lastSilenceRatio: Double = 1.0
+        private set
+    @Volatile var lastPeakStdDev: Double = 0.0
+        private set
+    @Volatile var lastClippingRatio: Double = 0.0
+        private set
+    private val peakWindow = IntArray(100)
+    private var peakWindowIdx = 0
+    private var peakWindowFilled = 0
 
     @Volatile private var running = false
     @Volatile var lastHelperDiagnostic: String = ""
@@ -138,6 +145,8 @@ class DownlinkCapture(
 
     fun start() {
         if (running) return
+        peakWindowIdx = 0
+        peakWindowFilled = 0
         running = true
         worker = thread(name = "SamenDownlinkCap", priority = Thread.MAX_PRIORITY) {
             try {
@@ -342,15 +351,36 @@ class DownlinkCapture(
             val peak = peakOf(buf, n)
             lastPeak = peak
             var sum = 0.0
+            var clipCount = 0
             var i = 0
             while (i + 1 < n) {
                 val s = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
                 sum += s.toDouble() * s
+                if (abs(s) >= 32760) clipCount++
                 i += 2
             }
-            val rms = if (n > 0) sqrt(sum / (n / 2).coerceAtLeast(1)).toInt() else 0
+            val sampleCount = (n / 2).coerceAtLeast(1)
+            val rms = if (n > 0) sqrt(sum / sampleCount).toInt() else 0
             lastRms = rms
             lastDbFs = if (rms < 1) -90.0 else 20.0 * Math.log10(rms / 32768.0)
+            lastClippingRatio = clipCount.toDouble() / sampleCount.toDouble()
+            // Rolling 100-frame window for silence ratio and peak variance.
+            peakWindow[peakWindowIdx] = peak
+            peakWindowIdx = (peakWindowIdx + 1) % peakWindow.size
+            if (peakWindowFilled < peakWindow.size) peakWindowFilled++
+            var silent = 0
+            var pSum = 0.0
+            var pSq = 0.0
+            for (k in 0 until peakWindowFilled) {
+                val pk = peakWindow[k]
+                if (pk < 50) silent++
+                pSum += pk.toDouble()
+                pSq += pk.toDouble() * pk
+            }
+            lastSilenceRatio = if (peakWindowFilled > 0) silent.toDouble() / peakWindowFilled else 1.0
+            val mean = if (peakWindowFilled > 0) pSum / peakWindowFilled else 0.0
+            val variance = if (peakWindowFilled > 0) (pSq / peakWindowFilled) - (mean * mean) else 0.0
+            lastPeakStdDev = if (variance > 0) sqrt(variance) else 0.0
 
             val copy = ByteArray(n)
             System.arraycopy(buf, 0, copy, 0, n)
