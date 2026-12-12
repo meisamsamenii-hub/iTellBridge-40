@@ -1748,6 +1748,13 @@ class MainActivity : AppCompatActivity() {
     private fun applyInCallAudioRoute(route: Int) {
         selectedAudioRoute = route
         isSpeakerOn = (route == CallAudioRouter.ROUTE_SPEAKER)
+        CallQualityLog.addEvent(
+            "مسیر صدا = " + when (route) {
+                CallAudioRouter.ROUTE_SPEAKER -> "بلندگو"
+                CallAudioRouter.ROUTE_BLUETOOTH -> "بلوتوث"
+                else -> "گوشی"
+            }
+        )
         callAudioRouter?.setAudioRoute(route)
         if (::btnInCallEarpiece.isInitialized && ::btnInCallSpeaker.isInitialized && ::btnInCallBluetooth.isInitialized) {
             val activeBg = SamenGlass.accentFill(this, 16)
@@ -1823,6 +1830,12 @@ class MainActivity : AppCompatActivity() {
         callSessionName = ""
         incomingRingSilenced = false
         callOverlayMinimized = false
+        CallQualityLog.start(
+            this,
+            number,
+            isIncoming,
+            if (bluetoothHeadsetMode) "بلوتوث" else currentTransportLabel()
+        )
         acquireCallAudioFocus()
         MediaPlaybackGuard.onCallStarted(this)
         isMicMuted = false
@@ -2047,6 +2060,7 @@ class MainActivity : AppCompatActivity() {
         callSessionIncoming = false
         incomingRingSilenced = false
         callOverlayMinimized = false
+        CallQualityLog.stop(this)
         if (::inCallAvatarRing.isInitialized) IOS27.stopPulse(inCallAvatarRing)
         inCallVisualRinging = false
         stopLocalAudioBridge()
@@ -2965,6 +2979,54 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("itell_unread_v4", Context.MODE_PRIVATE).edit().remove(norm).apply()
         updateSmsNavBadge()
         ClientBridgeService.updateAppIconBadge(this)
+        // خواندن روی گوشی دوم باید روی گوشی اول هم «خوانده‌شده» ثبت شود.
+        if (isConnected) {
+            sendEncryptedToHost(JSONObject().put("type", "CMD_SMS_READ").put("address", address).toString())
+        }
+    }
+
+    /** نمایش گزارش کیفیت آخرین مکالمه برای تحلیل ایراد صدا. */
+    private fun showCallQualityReport() {
+        val fileText = try {
+            CallQualityLog.lastReportFile()?.readText().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val summary = CallQualityLog.lastReportText()
+        if (summary.isBlank() && fileText.isBlank()) {
+            Toast.makeText(this, "هنوز مکالمه‌ای ثبت نشده است. یک تماس بگیرید و دوباره ببینید.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val scroll = ScrollView(this)
+        scroll.addView(TextView(this).apply {
+            text = if (summary.isNotBlank()) summary else fileText.take(4000)
+            textSize = 12.5f
+            setTextColor(SamenGlass.TEXT)
+            setTextIsSelectable(true)
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        })
+        AlertDialog.Builder(this)
+            .setTitle("🧪 گزارش کیفیت مکالمه")
+            .setView(scroll)
+            .setPositiveButton("کپی") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("SamenCallReport", fileText.ifBlank { summary }))
+                Toast.makeText(this, "گزارش کپی شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("ارسال") { _, _ ->
+                try {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Samen Pro call report")
+                        putExtra(Intent.EXTRA_TEXT, fileText.ifBlank { summary })
+                    }
+                    startActivity(Intent.createChooser(send, "ارسال گزارش مکالمه"))
+                } catch (_: Exception) {
+                }
+            }
+            .setNegativeButton("بستن", null)
+            .show()
     }
 
     private fun getTotalUnreadSmsCount(): Int {
@@ -3738,6 +3800,7 @@ class MainActivity : AppCompatActivity() {
             autoSwitchEnabled = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("auto_switch_enabled", true),
             sim1Label = sim1Label,
             sim2Label = sim2Label,
+            onShowCallReport = { showCallQualityReport() },
             onToggleAudioMode = {
                 bluetoothHeadsetMode = !bluetoothHeadsetMode
                 getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()

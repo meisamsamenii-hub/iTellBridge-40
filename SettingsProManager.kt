@@ -50,6 +50,7 @@ object SettingsProManager {
         autoSwitchEnabled: Boolean,
         sim1Label: String,
         sim2Label: String,
+        onShowCallReport: () -> Unit,
         onToggleAudioMode: () -> Unit,
         onCycleEchoMode: () -> Unit,
         onFindHost: () -> Unit,
@@ -290,6 +291,14 @@ object SettingsProManager {
                         badgeColor = colEmerald,
                         switchOn = bluetoothHeadsetMode,
                         onClick = onToggleAudioMode
+                    ),
+                    SettingRow(
+                        icon = "🧪",
+                        title = "گزارش کیفیت و ایراد مکالمه",
+                        subtitle = "مشاهده، کپی و ارسال گزارش کامل مکالمه برای تحلیل دقیق",
+                        badgeText = "گزارش",
+                        badgeColor = colCyan,
+                        onClick = onShowCallReport
                     ),
                     SettingRow(
                         icon = "🛡️",

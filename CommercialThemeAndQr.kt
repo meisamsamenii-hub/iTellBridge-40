@@ -21,6 +21,14 @@ import android.view.*
 import android.view.animation.LinearInterpolator
 import android.widget.*
 import androidx.core.content.ContextCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.EncodeHintType
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -276,7 +284,26 @@ internal object SamenQrCodec {
         return isFunc
     }
 
+    /**
+     * تولید کد QR استاندارد با کتابخانهٔ ZXing. هر طول داده‌ای پشتیبانی می‌شود،
+     * برخلاف نسخهٔ قبلی که داده را در ۷۸ بایت می‌برید.
+     */
     fun encodeQrMatrix(text: String): Array<IntArray> {
+        return try {
+            val hints = mapOf(
+                EncodeHintType.CHARACTER_SET to "UTF-8",
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+                EncodeHintType.MARGIN to 1
+            )
+            val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints)
+            Array(m.height) { y -> IntArray(m.width) { x -> if (m.get(x, y)) 1 else 0 } }
+        } catch (_: Exception) {
+            legacyEncodeQrMatrix(text)
+        }
+    }
+
+    /** پیاده‌سازی قدیمی؛ فقط به‌عنوان پشتیبان نگه داشته شده است. */
+    private fun legacyEncodeQrMatrix(text: String): Array<IntArray> {
         val raw = text.toByteArray(Charsets.UTF_8).let { if (it.size > 78) it.copyOf(78) else it }
         val bits = ArrayList<Int>(DATA_CW * 8)
         fun pushBits(value: Int, count: Int) {
@@ -416,7 +443,22 @@ internal object SamenQrCodec {
         }
     }
 
+    /** خواندن کد QR استاندارد از تصویر دوربین با ZXing. */
     fun decodeFromLumaPlane(yBytes: ByteArray, width: Int, height: Int, rowStride: Int): String? {
+        return try {
+            if (width <= 0 || height <= 0) return null
+            val packed = ByteArray(width * height)
+            for (y in 0 until height) {
+                System.arraycopy(yBytes, y * rowStride, packed, y * width, width)
+            }
+            val source = PlanarYUVLuminanceSource(packed, width, height, 0, 0, width, height, false)
+            QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+        } catch (_: Exception) {
+            legacyDecodeFromLumaPlane(yBytes, width, height, rowStride)
+        }
+    }
+
+    private fun legacyDecodeFromLumaPlane(yBytes: ByteArray, width: Int, height: Int, rowStride: Int): String? {
         return try {
             val x0 = width / 8
             val x1 = width - x0

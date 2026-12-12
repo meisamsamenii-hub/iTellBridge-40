@@ -621,6 +621,7 @@ class HostBridgeService : Service() {
                 "CMD_SWAP_CALLS" -> swapCallsCompat()
                 "CMD_DELETE_CALLLOG" -> deleteCallLogCompat(json)
                 "CMD_DELETE_SMS" -> deleteSmsCompat(json)
+                "CMD_SMS_READ" -> markSmsReadCompat(json)
                 "CMD_FIND_HOST" -> ringHostLoudly()
                 "CMD_SET_MOBILE_DATA" -> toggleHostMobileData(json.optBoolean("enable", true))
                 "CMD_SET_HOTSPOT" -> toggleHostHotspot(json.optBoolean("enable", true))
@@ -1263,6 +1264,42 @@ class HostBridgeService : Service() {
         try {
             val cmds = ids.joinToString("; ") { id -> "content delete --uri content://sms/$id" }
             Runtime.getRuntime().exec(arrayOf("su", "-c", cmds)).waitFor()
+        } catch (_: Exception) {}
+    }
+
+    /** «خوانده‌شده» کردن پیامک‌های یک شماره روی گوشی اول. */
+    private fun markSmsReadCompat(json: JSONObject) {
+        try {
+            val addr = json.optString("address").trim()
+            if (addr.isBlank()) return
+            val tail = addr.filter { it.isDigit() }.let { if (it.length >= 7) it.takeLast(10) else addr }
+            val values = android.content.ContentValues().apply { put("read", 1) }
+            val smsUri = Uri.parse("content://sms")
+            var updated = 0
+            try {
+                updated = contentResolver.update(smsUri, values, "address LIKE ? AND read = 0", arrayOf("%$tail%"))
+            } catch (_: Exception) {}
+            if (updated == 0) {
+                ensureRootWriteSmsPermission()
+                val ids = mutableListOf<Long>()
+                try {
+                    contentResolver.query(
+                        smsUri, arrayOf("_id"),
+                        "address LIKE ? AND read = 0", arrayOf("%$tail%"), null
+                    )?.use { c ->
+                        while (c.moveToNext()) ids.add(c.getLong(0))
+                    }
+                } catch (_: Exception) {}
+                for (id in ids) {
+                    try {
+                        contentResolver.update(
+                            android.content.ContentUris.withAppendedId(smsUri, id), values, null, null
+                        )
+                        updated++
+                    } catch (_: Exception) {}
+                }
+            }
+            onHostLog?.invoke("خوانده‌شده شد: $updated پیامک از $addr")
         } catch (_: Exception) {}
     }
 
