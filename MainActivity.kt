@@ -3423,6 +3423,11 @@ class MainActivity : AppCompatActivity() {
                         getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putInt("audio_quality_mode", mode).apply()
                         callAudioRouter?.setVoiceAudioMode(mode)
                     },
+                    audioPathModeProvider = { getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getString("audio_path_mode", "auto") ?: "auto" },
+                    onAudioPathModeChanged = { mode ->
+                        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putString("audio_path_mode", mode).apply()
+                        Toast.makeText(this, "مسیر صوتی ذخیره شد. در تماس بعدی اعمال می‌شود.", Toast.LENGTH_SHORT).show()
+                    },
                     onReconnectAudio = {
                         startLocalAudioBridge()
                     },

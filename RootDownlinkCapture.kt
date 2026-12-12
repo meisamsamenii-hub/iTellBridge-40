@@ -52,7 +52,9 @@ class DownlinkCapture(
     private val context: Context,
     /** وقتی مسیر دیجیتال شکست و به آکوستیک (اسپیکر→میکروفون) برمی‌گردیم صدا زده می‌شود. */
     private val onAcousticFallback: (() -> Unit)? = null,
-    private val onState: ((String) -> Unit)? = null
+    private val onState: ((String) -> Unit)? = null,
+    /** حالت مسیر صوتی: "auto" (پیش‌فرض: دیجیتال اول، سپس آکوستیک) | "digital" (فقط دیجیتال) | "acoustic" (فقط آکوستیک). */
+    private val forcedMode: String = "auto"
 ) {
 
     /** حالت ضبط: "digital" | "acoustic" | "none". */
@@ -184,13 +186,21 @@ class DownlinkCapture(
 
     private fun candidates(): List<Cand> {
         val list = ArrayList<Cand>(4)
-        if (hasRoot()) {
+        // حالت "acoustic": فقط میکروفون، هیچ کاندید دیجیتالی.
+        if (forcedMode == "acoustic") {
+            list += Cand("MIC (آکوستیک — کیفیت پایین)", MediaRecorder.AudioSource.MIC, false)
+            return list
+        }
+        if (hasRoot() && forcedMode != "acoustic") {
             list += Cand("ALSA voice call PCM (Root)", 0, true, true)
             list += Cand("VOICE_DOWNLINK (Root)", 3, true)   // MediaRecorder.AudioSource.VOICE_DOWNLINK
             list += Cand("VOICE_CALL (Root)", 4, true)       // هر دو جهت
             list += Cand("VOICE_UPLINK (Root)", 2, true)     // فقط صدای مودم
         }
-        list += Cand("MIC (بدون Downlink)", MediaRecorder.AudioSource.VOICE_COMMUNICATION, false)
+        // در حالت "digital"، MIC fallback را اضافه نمی‌کنیم.
+        if (forcedMode != "digital") {
+            list += Cand("MIC (بدون Downlink)", MediaRecorder.AudioSource.VOICE_COMMUNICATION, false)
+        }
         return list
     }
 
@@ -253,7 +263,8 @@ class DownlinkCapture(
 
             // اگر هیچ منبع دیجیتالی سیگنال واقعی نداد، به حالت آکوستیک (اسپیکر→میکروفون) برمی‌گردیم.
             // این حالت کیفیت پایین دارد اما حداقل صدای طرف مقابل را منتقل می‌کند.
-            if (active == null && running) {
+            // در حالت "digital" فیکس نمی‌کنیم و شکست را صریح اعلام می‌کنیم.
+            if (active == null && running && forcedMode != "digital") {
                 captureMode = "acoustic"
                 try { onAcousticFallback?.invoke() } catch (_: Throwable) {}
                 val fallback = LocalSource(MediaRecorder.AudioSource.MIC, "MIC (آکوستیک — کیفیت پایین)")

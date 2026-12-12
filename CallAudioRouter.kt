@@ -182,13 +182,19 @@ class CallAudioRouter(
 
         // بررسی Root کش می‌شود تا هر تماس پنجرهٔ SuperSU باز نکند و رشتهٔ اصلی بلاک نشود.
         val hasRoot = isHostMode && DownlinkCapture.hasRoot()
+        // حالت مسیر صوتی: auto | digital | acoustic
+        val audioPathMode = try {
+            context.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+                .getString("audio_path_mode", "auto") ?: "auto"
+        } catch (_: Exception) { "auto" }
         if (!isHostMode) {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         }
 
         // موتور حذف اکو فقط جایی ساخته می‌شود که میکروفون محلی ضبط می‌شود.
         // روی J2 با Root صدا از ضبط Downlink می‌آید، پس AEC لازم نیست.
-        if (!isHostMode || !hasRoot) {
+        // استثنا: حالت آکوستیک (اسپیکر→میکروفون) نیاز به AEC قوی دارد تا feedback را کاهش دهد.
+        if (!isHostMode || !hasRoot || audioPathMode == "acoustic") {
             createVoiceEngines()
         }
 
@@ -216,6 +222,12 @@ class CallAudioRouter(
                     audioManager.setParameters("l_call_ril_state_connected=true")
                 } catch (_: Exception) {}
                 try { audioManager.setParameters("g_call_state=1") } catch (_: Exception) {}
+                // اگر حالت آکوستیک انتخاب شده، تزریق را کاملاً رد می‌کنیم.
+                if (audioPathMode == "acoustic") {
+                    hostUplinkAlsaMode = false
+                    hostUplinkMediaMode = false
+                    injectionStatus = "حالت آکوستیک: تزریق Uplink غیرفعال (اسپیکر→میکروفون)"
+                } else {
                 // اول کنترل‌های میکسر را امتحان می‌کنیم (AudioTrack + USAGE_MEDIA).
                 // اگر هیچ کنترلی اعمال نشد، به ALSA PCM (tinyplay روی hw:0,2) برمی‌گردیم.
                 try { enableRootIncallInjection(true) } catch (_: Exception) {}
@@ -228,6 +240,7 @@ class CallAudioRouter(
                     hostUplinkAlsaMode = true
                     hostUplinkMediaMode = false
                     injectionStatus = "تزریق Uplink: ALSA PCM تماس (hw:0,2)"
+                }
                 }
             } else {
                 setAudioRoute(ROUTE_SPEAKER)
@@ -281,7 +294,8 @@ class CallAudioRouter(
                     try { audioManager.isSpeakerphoneOn = true } catch (_: Exception) {}
                     try { setAudioRoute(ROUTE_SPEAKER) } catch (_: Exception) {}
                 },
-                onState = { msg -> downlinkMode = msg }
+                onState = { msg -> downlinkMode = msg },
+                forcedMode = audioPathMode
             ).also { it.start() }
         }
 

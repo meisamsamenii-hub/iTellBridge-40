@@ -376,7 +376,8 @@ object AudioDiagnosticsUi {
     private fun runDownlinkTest(ctx: Context, out: (String) -> Unit) {
         out("-- آزمون Downlink (۸ ثانیه) --")
         out("Root: " + if (DownlinkCapture.hasRoot()) "در دسترس" else "در دسترس نیست (فقط میکروفون)")
-        val cap = DownlinkCapture(ctx) { msg -> out("وضعیت: $msg") }
+        val mode = ctx.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getString("audio_path_mode", "auto") ?: "auto"
+        val cap = DownlinkCapture(ctx, onState = { msg -> out("وضعیت: $msg") }, forcedMode = mode)
         var bestPeak = 0
         var lastLog = 0L
         try {

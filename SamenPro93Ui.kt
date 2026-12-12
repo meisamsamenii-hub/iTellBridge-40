@@ -138,6 +138,8 @@ object SamenPro93Ui {
         val activity: Activity,
         val audioModeProvider: () -> Int,
         val onAudioModeChanged: (Int) -> Unit,
+        val audioPathModeProvider: () -> String = { "auto" },
+        val onAudioPathModeChanged: (String) -> Unit = {},
         val onReconnectAudio: () -> Unit,
         val peerIpProvider: () -> String,
         val isHost: Boolean,
@@ -313,6 +315,26 @@ object SamenPro93Ui {
             if (m != modes.last()) modeCard.addView(divider(activity))
         }
         root.addView(modeCard)
+
+        // مسیر صوتی: auto | digital | acoustic
+        root.addView(sectionTitle(activity, "مسیر صوتی (دیجیتال / آکوستیک)"))
+        val pathCard = card(activity)
+        val pathModes = listOf(
+            Triple("auto", "خودکار", "دیجیتال اول، سپس آکوستیک (پیش‌فرض)"),
+            Triple("digital", "فقط دیجیتال", "فقط مسیر دیجیتال — اگر شکست بخورد، شکست صریح"),
+            Triple("acoustic", "فقط آکوستیک", "اسپیکر→میکروفون — کیفیت پایین‌تر اما پایدار")
+        )
+        pathModes.forEach { (m, label, desc) ->
+            val selected = (ctx.audioPathModeProvider() == m)
+            pathCard.addView(row(activity, label, desc, badge = if (selected) "فعال" else null, accent = selected) {
+                ctx.onAudioPathModeChanged(m)
+                activity.getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                    .putString("audio_path_mode", m).apply()
+                Toast.makeText(activity, "مسیر صوتی: $label", Toast.LENGTH_SHORT).show()
+            })
+            if (m != pathModes.last().first) pathCard.addView(divider(activity))
+        }
+        root.addView(pathCard)
 
         // echo mode cycle (legacy)
         root.addView(sectionTitle(activity, "حذف اکو (سازگاری)"))
