@@ -50,8 +50,14 @@ private fun Process.isAliveCompat(): Boolean {
  */
 class DownlinkCapture(
     private val context: Context,
+    /** وقتی مسیر دیجیتال شکست و به آکوستیک (اسپیکر→میکروفون) برمی‌گردیم صدا زده می‌شود. */
+    private val onAcousticFallback: (() -> Unit)? = null,
     private val onState: ((String) -> Unit)? = null
 ) {
+
+    /** حالت ضبط: "digital" | "acoustic" | "none". */
+    @Volatile var captureMode: String = "none"
+        private set
 
     companion object {
         const val RATE = 16000
@@ -216,12 +222,16 @@ class DownlinkCapture(
                     candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} diag=${src.failure ?: "OK"}")
                     if (src.alsaStderr.isNotBlank()) candResults.appendLine("  stderr: ${src.alsaStderr.take(500)}")
                 }
-                if (lastProbePeak > bestPeak) {
+                // فقط اگر سیگنال واقعی (نه نویز کف ~11) داشته باشد کاندید می‌شود.
+                val realSignal = lastProbePeak >= 100
+                if (realSignal && lastProbePeak > bestPeak) {
                     bestPeak = lastProbePeak
                     try { bestSrc?.close() } catch (_: Throwable) {}
                     bestSrc = src
                     bestCand = cand
                 } else {
+                    // منبع را می‌بندیم مگر اینکه هنوز هیچ منبع واقعی نداشته باشیم و این بهترین نویز باشد
+                    // (برای گزارش). در عمل برای downlink واقعی نیاز به >=100 داریم.
                     src.close()
                 }
             }
@@ -232,15 +242,19 @@ class DownlinkCapture(
             }
             lastCandidateResults = candResults.toString()
 
-            // اگر هیچ منبعی سیگنال نداد، آخرین گزینه (میکروفون) با برچسب صریح باز می‌شود
-            // تا تماس بی‌صدا نماند؛ اما هرگز Downlink اعلام نمی‌شود.
+            // اگر هیچ منبع دیجیتالی سیگنال واقعی نداد، به حالت آکوستیک (اسپیکر→میکروفون) برمی‌گردیم.
+            // این حالت کیفیت پایین دارد اما حداقل صدای طرف مقابل را منتقل می‌کند.
             if (active == null && running) {
-                val fallback = LocalSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION, "MIC (بدون سیگنال Downlink)")
+                captureMode = "acoustic"
+                try { onAcousticFallback?.invoke() } catch (_: Throwable) {}
+                val fallback = LocalSource(MediaRecorder.AudioSource.MIC, "MIC (آکوستیک — کیفیت پایین)")
                 if (fallback.open()) {
                     active = fallback
-                    activeCand = Cand(fallback.label, MediaRecorder.AudioSource.VOICE_COMMUNICATION, false)
-                    state("هشدار: Downlink سیگنال نداد؛ مسیر فعلی ${fallback.label}")
+                    activeCand = Cand(fallback.label, MediaRecorder.AudioSource.MIC, false)
+                    state("هشدار: Downlink دیجیتال ناموفق؛ حالت آکوستیک (اسپیکر→میکروفون)")
                 }
+            } else if (active != null && activeCand?.viaRoot == true) {
+                captureMode = "digital"
             }
 
             if (active == null) {
@@ -252,6 +266,10 @@ class DownlinkCapture(
 
             currentSource = active
             isRealDownlink = activeCand?.viaRoot == true || activeCand?.viaAlsa == true
+            captureMode = if (isRealDownlink) "digital" else "acoustic"
+            if (!isRealDownlink) {
+                try { onAcousticFallback?.invoke() } catch (_: Throwable) {}
+            }
             state(
                 if (isRealDownlink) "فعال: ${activeCand?.label}"
                 else "فعال (جایگزین): ${activeCand?.label}"

@@ -274,7 +274,15 @@ class CallAudioRouter(
         )
 
         if (isHostMode) {
-            downlinkCapture = DownlinkCapture(context) { msg -> downlinkMode = msg }.also { it.start() }
+            downlinkCapture = DownlinkCapture(
+                context,
+                onAcousticFallback = {
+                    // حالت آکوستیک: اسپیکر را روشن می‌کنیم تا میکروفون صدای طرف مقابل را بگیرد.
+                    try { audioManager.isSpeakerphoneOn = true } catch (_: Exception) {}
+                    try { setAudioRoute(ROUTE_SPEAKER) } catch (_: Exception) {}
+                },
+                onState = { msg -> downlinkMode = msg }
+            ).also { it.start() }
         }
 
         lastRxWallMs = System.currentTimeMillis()
@@ -553,6 +561,12 @@ class CallAudioRouter(
         run("tinycap probe (1s) dev2", "timeout 2 /data/local/tmp/tinycap -- -D 0 -d 2 -c 1 -r 16000 -b 16 -t 1 2>&1")
         run("tinycap probe (1s) dev0", "timeout 2 /data/local/tmp/tinycap /dev/stdout -D 0 -d 0 -c 1 -r 16000 -b 16 -p 320 -n 4 2>&1 | head -c 200")
         run("tinycap probe (1s) dev3", "timeout 2 /data/local/tmp/tinycap /dev/stdout -D 0 -d 3 -c 1 -r 16000 -b 16 -p 320 -n 4 2>&1 | head -c 200")
+        // بررسی همهٔ دستگاه‌های PCM (0-10) برای ضبط و پخش
+        for (d in 0..10) {
+            run("tinycap dev$d", "timeout 1 /data/local/tmp/tinycap /dev/stdout -D 0 -d $d -c 1 -r 16000 -b 16 -p 320 -n 2 2>&1 | head -c 64 | xxd 2>/dev/null | head -2")
+            run("tinyplay dev$d", "echo -n '' | timeout 1 /data/local/tmp/tinyplay - -D 0 -d $d -c 1 -r 16000 -b 16 2>&1 | head -c 120")
+        }
+        run("AudioRecord sources", "echo 'AudioRecord sources: 0..7 (see app-side probe)'")
         val s = sb.toString()
         lastHardwareProbe = s
         return s
@@ -1223,6 +1237,7 @@ class CallAudioRouter(
             // Exynos uplink injection: ring-gateway uses device 8 (RDMA8). J2 (3475) has devices 0-4.
             // Try several devices; use the first whose tinyplay stays alive for 200ms.
             val devicesToTry = listOf(8, 0, 1, 2, 3, 4, 5, 6, 7)
+            val triedResults = ArrayList<String>()
             var chosenDev = -1
             for (dev in devicesToTry) {
                 try {
@@ -1232,18 +1247,22 @@ class CallAudioRouter(
                     if (alive) {
                         chosenDev = dev
                         proc = p
+                        triedResults.add("dev$dev=ALIVE")
                         break
                     } else {
+                        triedResults.add("dev$dev=EXITED")
                         try { p.destroy() } catch (_: Exception) {}
                     }
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    triedResults.add("dev$dev=ERR:${e.javaClass.simpleName}")
+                }
             }
             if (proc == null) {
-                // fallback to original device 2
-                proc = ProcessBuilder("su", "-c", "$tp - -D 0 -d 2 -c 1 -r $SAMPLE_RATE -b 16").start()
-                chosenDev = 2
+                injectionStatus = "شکست Uplink: هیچ دستگاه ALSA زنده نماند. tried=${triedResults.joinToString(",")}"
+                android.util.Log.w("SamenAudio", injectionStatus)
+                return
             }
-            injectionStatus = "تزریق Uplink: ALSA PCM (device $chosenDev)"
+            injectionStatus = "تزریق Uplink: ALSA PCM (device $chosenDev) [tried=${triedResults.joinToString(",")}]"
             val out = proc!!.outputStream
             // stderr reader for tinyplay
             thread(name = "SamenTinyPlayErr", isDaemon = true) {
@@ -1463,6 +1482,7 @@ class CallAudioRouter(
             appendLine("uplinkPlayoutFramesWritten=$uplinkPlayoutFramesWritten")
             appendLine("uplinkPlayoutStarted=$uplinkPlayoutStarted")
             appendLine("downlinkMode=$downlinkMode")
+            appendLine("downlinkCaptureMode=${downlinkCapture?.captureMode}")
             appendLine("downlinkHelperDiagnostic=${downlinkCapture?.lastHelperDiagnostic}")
             appendLine("downlinkCandidateResults=${downlinkCapture?.lastCandidateResults}")
             appendLine("downlinkFullCommand=${downlinkCapture?.lastFullCommand}")
