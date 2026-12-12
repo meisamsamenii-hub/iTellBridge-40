@@ -115,6 +115,11 @@ grep -q "android:label=\"${APP_LABEL}\"" "$WORK/app/src/main/AndroidManifest.xml
   exit 7
 }
 [ -f "$ROOT/ic_launcher.png" ] && cp "$ROOT/ic_launcher.png" "$WORK/app/src/main/res/mipmap-xxxhdpi/"
+# تصاویر راهنمای تصویری
+mkdir -p "$WORK/app/src/main/res/drawable"
+for f in "$ROOT"/assets/guide_step*.jpg; do
+  [ -f "$f" ] && cp "$f" "$WORK/app/src/main/res/drawable/"
+done
 [ -f "$ROOT/ussd_accessibility_config.xml" ] && cp "$ROOT/ussd_accessibility_config.xml" "$WORK/app/src/main/res/xml/"
 
 if [ -n "${SAMEN_KEYSTORE:-}" ] && [ -f "${SAMEN_KEYSTORE}" ]; then

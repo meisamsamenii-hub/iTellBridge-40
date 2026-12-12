@@ -805,7 +805,8 @@ class MainActivity : AppCompatActivity() {
                     .filter { it.name.contains(q, true) || it.phone.contains(q, true) }
                     .map { Pair(it.name, it.phone) }
             },
-            onSaveContact = { num -> saveContactFromCallLog(num) }
+            onSaveContact = { num -> saveContactFromCallLog(num) },
+            onDialWithSim = { num, sim -> makeRemoteCallWithSim(num, sim) }
         )
         return callLogPro.buildRootView()
     }
@@ -1551,18 +1552,29 @@ class MainActivity : AppCompatActivity() {
 
     /** منوی لمس طولانی روی مخاطب — تماس، پیامک، ویرایش و حذف. */
     private fun showContactActions(c: ContactItem) {
-        val options = arrayOf("تماس", "پیامک", "ویرایش", "حذف")
+        val options = arrayOf(
+            "تماس با سیم پیش‌فرض",
+            "تماس با سیم ۱",
+            "تماس با سیم ۲",
+            "پیامک",
+            "ویرایش",
+            "انتخاب چندتایی و حذف",
+            "حذف"
+        )
         AlertDialog.Builder(this)
             .setTitle(c.name)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> makeRemoteCall(c.phone)
-                    1 -> {
+                    1 -> makeRemoteCallWithSim(c.phone, 0)
+                    2 -> makeRemoteCallWithSim(c.phone, 1)
+                    3 -> {
                         switchTab(3)
                         if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
                     }
-                    2 -> showEditContactDialog(c.name, c.phone)
-                    3 -> AlertDialog.Builder(this)
+                    4 -> showEditContactDialog(c.name, c.phone)
+                    5 -> showContactsBulkDelete(c)
+                    6 -> AlertDialog.Builder(this)
                         .setTitle("حذف مخاطب")
                         .setMessage("«${c.name}» حذف شود؟")
                         .setPositiveButton("حذف") { _, _ ->
@@ -1576,6 +1588,45 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("بستن", null)
+            .show()
+    }
+
+    /** تماس با انتخاب صریح سیم‌کارت (۱ یا ۲) بدون تغییر تنظیم پیش‌فرض. */
+    private fun makeRemoteCallWithSim(rawNumber: String, sim: Int) {
+        val previous = selectedSimSlot
+        selectedSimSlot = sim
+        try {
+            makeRemoteCall(rawNumber)
+        } finally {
+            selectedSimSlot = previous
+        }
+    }
+
+    /** انتخاب چندتایی مخاطبین و حذف دسته‌ای. */
+    private fun showContactsBulkDelete(current: ContactItem) {
+        val list = contactsManager.getContacts()
+        if (list.isEmpty()) {
+            Toast.makeText(this, "مخاطبی برای انتخاب نیست", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = list.map { "${it.name}  •  ${it.phone}" }.toTypedArray()
+        val checked = BooleanArray(list.size) { list[it].phone == current.phone }
+        AlertDialog.Builder(this)
+            .setTitle("انتخاب مخاطب برای حذف")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("حذف انتخاب‌شده‌ها") { _, _ ->
+                var count = 0
+                for (i in checked.indices) {
+                    if (checked[i]) {
+                        contactsManager.deleteContact(list[i].phone)
+                        count++
+                    }
+                }
+                contactsLastSig = ""
+                refreshContactsUI(if (::contactSearchInput.isInitialized) contactSearchInput.text.toString() else "")
+                Toast.makeText(this, "$count مخاطب حذف شد", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("لغو", null)
             .show()
     }
 
@@ -2485,17 +2536,93 @@ class MainActivity : AppCompatActivity() {
             • رمز اتصال را به کسی ندهید. هر کسی آن را داشته باشد می‌تواند وصل شود.
         """.trimIndent()
         box.addView(TextView(this).apply {
-            text = stepsText
-            textSize = 13f
+            text = "پنج کار اصلی را به ترتیب انجام دهید. تصویر هر بخش به شما می‌گوید چه چیزی را ببینید."
+            textSize = 12.5f
+            setTextColor(SamenGlass.TEXT_MUTED)
             setLineSpacing(dp(4).toFloat(), 1f)
+            setPadding(0, 0, 0, dp(12))
         })
+        box.addView(guideCard(
+            "۱. اتصال دو گوشی",
+            "Bridge Lite را روی گوشی اول و Main را روی گوشی دوم نصب کنید.\n" +
+                "هر دو را به یک وای‌فای وصل کنید.\n" +
+                "روی گوشی دوم «اتصال به گوشی اول» را بزنید و کد QR گوشی اول را اسکن کنید.",
+            R.drawable.guide_step1
+        ))
+        box.addView(guideCard(
+            "۲. صدا و هندزفری",
+            "پیش‌فرض تماس روی گوشی است.\n" +
+                "اگر هندزفری بلوتوث وصل شود، برنامه خودکار روی آن می‌رود.\n" +
+                "برای وصل شدن هندزفری، آن را در تنظیمات بلوتوث گوشی Pair کنید.",
+            R.drawable.guide_step2
+        ))
+        box.addView(guideCard(
+            "۳. عوض کردن مسیر صدا در تماس",
+            "در صفحهٔ تماس سه دکمه هست: گوشی، بلندگو، بلوتوث.\n" +
+                "هر کدام را بزنید، صدا همان‌جا می‌آید.",
+            R.drawable.guide_step3
+        ))
+        box.addView(guideCard(
+            "۴. اگر اتصال قطع شد",
+            "دکمه‌های باتری را برای هر دو برنامه روی «بدون محدودیت» بگذارید.\n" +
+                "در صفحهٔ اصلی «اتصال مجدد» را بزنید. برنامه هر ۱ تا ۱۶ ثانیه خودش هم تلاش می‌کند.",
+            null
+        ))
+        box.addView(guideCard(
+            "۵. امنیت",
+            "دادهٔ تماس و پیامک فقط بین دو گوشی خود شما می‌رود.\n" +
+                "رمز اتصال را به کسی ندهید.",
+            null
+        ))
         scroll.addView(box)
         val dlg = AlertDialog.Builder(this)
-            .setTitle("📖 راهنمای سریع کاربر")
+            .setTitle("📖 راهنمای تصویری")
             .setView(scroll)
             .setPositiveButton("متوجه شدم", null)
             .show()
         CommercialThemeEngine.applyFontRecursively(this, dlg.window?.decorView)
+    }
+
+    /** یک کارت تصویری برای راهنمای کاربر. */
+    private fun guideCard(title: String, body: String, imageRes: Int?): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            background = IOS27.glass(this@MainActivity, 20)
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 14.5f
+            setTextColor(SamenGlass.TEXT)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.START
+        })
+        if (imageRes != null) {
+            card.addView(ImageView(this).apply {
+                setImageResource(imageRes)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(10)
+                    bottomMargin = dp(10)
+                }
+            })
+        }
+        card.addView(TextView(this).apply {
+            text = body
+            textSize = 12.5f
+            setTextColor(SamenGlass.TEXT_MUTED)
+            setLineSpacing(dp(4).toFloat(), 1f)
+        })
+        return card
     }
 
     private fun exportSmsAndContactsBackup() {

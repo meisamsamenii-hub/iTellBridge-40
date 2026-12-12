@@ -35,6 +35,8 @@ object SettingsProManager {
         val subtitle: String,
         val badgeText: String? = null,
         val badgeColor: Int = colCyan,
+        /** اگر مقدار داشته باشد، کنار ردیف یک کلید روشن/خاموش نمایش داده می‌شود. */
+        val switchOn: Boolean? = null,
         val onClick: () -> Unit
     )
 
@@ -201,7 +203,16 @@ object SettingsProManager {
                 rowView.addView(iconTv)
                 rowView.addView(textCol)
 
-                if (!r.badgeText.isNullOrBlank()) {
+                if (r.switchOn != null) {
+                    val sw = android.widget.Switch(activity).apply {
+                        isChecked = r.switchOn!!
+                        setOnCheckedChangeListener { _, _ ->
+                            dialogRef?.dismiss()
+                            r.onClick()
+                        }
+                    }
+                    rowView.addView(sw)
+                } else if (!r.badgeText.isNullOrBlank()) {
                     val badge = TextView(activity).apply {
                         text = r.badgeText
                         textSize = 11f
@@ -232,8 +243,8 @@ object SettingsProManager {
                         icon = "⚡",
                         title = "اتصال خودکار هوشمند (اولویت وای‌فای/هات‌اسپات)",
                         subtitle = "انتخاب خودکار بهترین مسیر بین هات‌اسپات، وای‌فای و بلوتوث",
-                        badgeText = if (autoSwitchEnabled) "روشن ✅" else "خاموش",
                         badgeColor = if (autoSwitchEnabled) colEmerald else colAmber,
+                        switchOn = autoSwitchEnabled,
                         onClick = onToggleAutoSwitch
                     ),
                     SettingRow(
@@ -276,8 +287,8 @@ object SettingsProManager {
                             "هندزفری به گوشی اول وصل است؛ صدا مستقیم از سیم‌کارت گوشی اول"
                         else
                             "مکالمه تمام‌دوطرفه روی شبکه؛ هندزفری گوشی دوم خودکار انتخاب می‌شود",
-                        badgeText = if (bluetoothHeadsetMode) "بلوتوث" else "شبکه",
                         badgeColor = colEmerald,
+                        switchOn = bluetoothHeadsetMode,
                         onClick = onToggleAudioMode
                     ),
                     SettingRow(

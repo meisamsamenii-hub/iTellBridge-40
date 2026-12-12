@@ -34,7 +34,8 @@ class CallLogProManager(
     private val resolveContactName: (String) -> String?,
     private val searchContacts: (String) -> List<Pair<String, String>>,
     private val onSmsToNumber: (String) -> Unit = {},
-    private val onSaveContact: (String) -> Unit = {}
+    private val onSaveContact: (String) -> Unit = {},
+    private val onDialWithSim: (String, Int) -> Unit = { _, _ -> }
 ) {
 
     data class CallItem(
@@ -1026,7 +1027,9 @@ class CallLogProManager(
     private fun showRowActions(item: CallItem) {
         val savedName = item.name.ifBlank { resolveContactName(item.number) ?: "" }
         val options = arrayOf(
-            "تماس با این شماره",
+            "تماس با سیم پیش‌فرض",
+            "تماس با سیم ۱",
+            "تماس با سیم ۲",
             "ارسال پیامک",
             "ذخیره در مخاطبین",
             "ویرایش یا تغییر نام",
@@ -1038,10 +1041,12 @@ class CallLogProManager(
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> onDial(item.number)
-                    1 -> onSmsToNumber(item.number)
-                    2, 3 -> onSaveContact(item.number)
-                    4 -> enterSelection(item)
-                    5 -> confirmDelete(item)
+                    1 -> onDialWithSim(item.number, 0)
+                    2 -> onDialWithSim(item.number, 1)
+                    3 -> onSmsToNumber(item.number)
+                    4, 5 -> onSaveContact(item.number)
+                    6 -> enterSelection(item)
+                    7 -> confirmDelete(item)
                 }
             }
             .setNegativeButton("بستن", null)
