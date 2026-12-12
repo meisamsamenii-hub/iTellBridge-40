@@ -35,7 +35,8 @@ class CallLogProManager(
     private val searchContacts: (String) -> List<Pair<String, String>>,
     private val onSmsToNumber: (String) -> Unit = {},
     private val onSaveContact: (String) -> Unit = {},
-    private val onDialWithSim: (String, Int) -> Unit = { _, _ -> }
+    private val onDialWithSim: (String, Int) -> Unit = { _, _ -> },
+    private val onToggleBlock: (String, Boolean) -> Unit = { _, _ -> }
 ) {
 
     data class CallItem(
@@ -1023,34 +1024,35 @@ class CallLogProManager(
             .show()
     }
 
-    /** منوی لمس طولانی تماس — تماس، پیامک، ذخیره، ویرایش، انتخاب چندتایی، حذف. */
+    /** منوی لمس طولانی تماس — شبکهٔ دکمه‌های گرد به سبک تماس سامسونگ. */
     private fun showRowActions(item: CallItem) {
         val savedName = item.name.ifBlank { resolveContactName(item.number) ?: "" }
-        val options = arrayOf(
-            "تماس با سیم پیش‌فرض",
-            "تماس با سیم ۱",
-            "تماس با سیم ۲",
-            "ارسال پیامک",
-            "ذخیره در مخاطبین",
-            "ویرایش یا تغییر نام",
-            "انتخاب چندتایی",
-            "حذف از سابقه"
-        )
-        android.app.AlertDialog.Builder(context)
-            .setTitle(if (savedName.isNotBlank()) "$savedName — ${formatLtrPhone(item.number)}" else formatLtrPhone(item.number))
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> onDial(item.number)
-                    1 -> onDialWithSim(item.number, 0)
-                    2 -> onDialWithSim(item.number, 1)
-                    3 -> onSmsToNumber(item.number)
-                    4, 5 -> onSaveContact(item.number)
-                    6 -> enterSelection(item)
-                    7 -> confirmDelete(item)
+        val host = context as? android.app.Activity ?: return
+        val blocked = BlockedNumbers.isBlocked(context, item.number)
+        SamsungActionSheet.show(
+            activity = host,
+            title = savedName.ifBlank { "شماره ناشناس" },
+            subtitle = "\u2066\u200E${formatLtrPhone(item.number)}\u2069",
+            avatarText = savedName,
+            actions = listOf(
+                SamsungActionSheet.Action("📞", "تماس") { onDial(item.number) },
+                SamsungActionSheet.Action("💬", "پیامک") { onSmsToNumber(item.number) },
+                SamsungActionSheet.Action("📲", "سیم ۲") { onDialWithSim(item.number, 1) },
+                SamsungActionSheet.Action("👤", "مخاطب") { onSaveContact(item.number) },
+                SamsungActionSheet.Action("☑️", "انتخاب") { enterSelection(item) },
+                SamsungActionSheet.Action("🗑️", "حذف") { confirmDelete(item) }
+            ),
+            rows = listOf(
+                SamsungActionSheet.Row(
+                    "🚫",
+                    if (blocked) "رفع بلاک این شماره" else "بلاک کردن شماره",
+                    danger = !blocked
+                ) {
+                    val nowBlocked = BlockedNumbers.toggle(context, item.number)
+                    onToggleBlock(item.number, nowBlocked)
                 }
-            }
-            .setNegativeButton("بستن", null)
-            .show()
+            )
+        )
     }
 
     private fun confirmDelete(item: CallItem) {

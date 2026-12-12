@@ -25,6 +25,12 @@ class CallReceiver : BroadcastReceiver() {
                 TelephonyManager.EXTRA_STATE_RINGING -> {
                     CallNetworkGuard.beginCall(context, "host-ring")
                     val num = if (!incomingNumber.isNullOrBlank()) incomingNumber else "شماره ناشناس"
+                    // شمارهٔ بلاک‌شده پیش از زنگ خوردن رد می‌شود.
+                    if (!incomingNumber.isNullOrBlank() && BlockedNumbers.isBlocked(context, incomingNumber)) {
+                        try { CallNotificationHelper.rejectRingingCall() } catch (_: Throwable) {}
+                        try { CallNotificationHelper.endCall(context) } catch (_: Throwable) {}
+                        return
+                    }
                     val isSecond = CallWaitingManager.onRinging(context, num)
                     if (isSecond) {
                         val waiting = JSONObject().apply {

@@ -806,7 +806,22 @@ class MainActivity : AppCompatActivity() {
                     .map { Pair(it.name, it.phone) }
             },
             onSaveContact = { num -> saveContactFromCallLog(num) },
-            onDialWithSim = { num, sim -> makeRemoteCallWithSim(num, sim) }
+            onDialWithSim = { num, sim -> makeRemoteCallWithSim(num, sim) },
+            onToggleBlock = { num, blocked ->
+                if (isConnected) {
+                    sendEncryptedToHost(
+                        JSONObject().put("type", "CMD_BLOCK_NUMBER")
+                            .put("number", num)
+                            .put("blocked", blocked)
+                            .toString()
+                    )
+                }
+                Toast.makeText(
+                    this,
+                    if (blocked) "$num بلاک شد" else "بلاک $num برداشته شد",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         )
         return callLogPro.buildRootView()
     }
@@ -1550,31 +1565,25 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /** منوی لمس طولانی روی مخاطب — تماس، پیامک، ویرایش و حذف. */
+    /** منوی لمس طولانی روی مخاطب — منوی گرد به سبک تماس سامسونگ. */
     private fun showContactActions(c: ContactItem) {
-        val options = arrayOf(
-            "تماس با سیم پیش‌فرض",
-            "تماس با سیم ۱",
-            "تماس با سیم ۲",
-            "پیامک",
-            "ویرایش",
-            "انتخاب چندتایی و حذف",
-            "حذف"
-        )
-        AlertDialog.Builder(this)
-            .setTitle(c.name)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> makeRemoteCall(c.phone)
-                    1 -> makeRemoteCallWithSim(c.phone, 0)
-                    2 -> makeRemoteCallWithSim(c.phone, 1)
-                    3 -> {
-                        switchTab(3)
-                        if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
-                    }
-                    4 -> showEditContactDialog(c.name, c.phone)
-                    5 -> showContactsBulkDelete(c)
-                    6 -> AlertDialog.Builder(this)
+        val blocked = BlockedNumbers.isBlocked(this, c.phone)
+        SamsungActionSheet.show(
+            activity = this,
+            title = c.name.ifBlank { "بدون نام" },
+            subtitle = "\u2066\u200E${c.phone}\u2069",
+            avatarText = c.name,
+            actions = listOf(
+                SamsungActionSheet.Action("📞", "تماس") { makeRemoteCall(c.phone) },
+                SamsungActionSheet.Action("💬", "پیامک") {
+                    switchTab(3)
+                    if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
+                },
+                SamsungActionSheet.Action("📲", "سیم ۲") { makeRemoteCallWithSim(c.phone, 1) },
+                SamsungActionSheet.Action("✏️", "ویرایش") { showEditContactDialog(c.name, c.phone) },
+                SamsungActionSheet.Action("☑️", "انتخاب") { showContactsBulkDelete(c) },
+                SamsungActionSheet.Action("🗑️", "حذف") {
+                    AlertDialog.Builder(this)
                         .setTitle("حذف مخاطب")
                         .setMessage("«${c.name}» حذف شود؟")
                         .setPositiveButton("حذف") { _, _ ->
@@ -1586,9 +1595,31 @@ class MainActivity : AppCompatActivity() {
                         .setNegativeButton("لغو", null)
                         .show()
                 }
-            }
-            .setNegativeButton("بستن", null)
-            .show()
+            ),
+            rows = listOf(
+                SamsungActionSheet.Row("🚫", if (blocked) "رفع بلاک این شماره" else "بلاک کردن شماره", danger = !blocked) {
+                    toggleBlockNumber(c.phone)
+                }
+            )
+        )
+    }
+
+    /** بلاک یا رفع بلاک یک شماره روی هر دو گوشی. */
+    private fun toggleBlockNumber(number: String) {
+        val nowBlocked = BlockedNumbers.toggle(this, number)
+        if (isConnected) {
+            sendEncryptedToHost(
+                JSONObject().put("type", "CMD_BLOCK_NUMBER")
+                    .put("number", number)
+                    .put("blocked", nowBlocked)
+                    .toString()
+            )
+        }
+        Toast.makeText(
+            this,
+            if (nowBlocked) "$number بلاک شد. تماس و پیامک آن رد می‌شود" else "بلاک $number برداشته شد",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     /** تماس با انتخاب صریح سیم‌کارت (۱ یا ۲) بدون تغییر تنظیم پیش‌فرض. */
@@ -2203,6 +2234,7 @@ class MainActivity : AppCompatActivity() {
             }
             "NEW_SMS" -> {
                 val sender = json.optString("sender")
+                if (BlockedNumbers.isBlocked(this, sender)) return
                 val body = json.optString("body")
                 val ts = json.optLong("timestamp", System.currentTimeMillis())
                 allSms.add(0, SmsItem(sender, body, ts, false))
@@ -2228,6 +2260,7 @@ class MainActivity : AppCompatActivity() {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val sAddr = o.optString("sender")
+                    if (BlockedNumbers.isBlocked(this, sAddr)) continue
                     val sBody = o.optString("body")
                     val sTs = o.optLong("timestamp", System.currentTimeMillis())
                     val out = o.optBoolean("outgoing", false)

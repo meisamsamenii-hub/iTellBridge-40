@@ -622,6 +622,7 @@ class HostBridgeService : Service() {
                 "CMD_DELETE_CALLLOG" -> deleteCallLogCompat(json)
                 "CMD_DELETE_SMS" -> deleteSmsCompat(json)
                 "CMD_SMS_READ" -> markSmsReadCompat(json)
+                "CMD_BLOCK_NUMBER" -> blockNumberCompat(json)
                 "CMD_FIND_HOST" -> ringHostLoudly()
                 "CMD_SET_MOBILE_DATA" -> toggleHostMobileData(json.optBoolean("enable", true))
                 "CMD_SET_HOTSPOT" -> toggleHostHotspot(json.optBoolean("enable", true))
@@ -1264,6 +1265,17 @@ class HostBridgeService : Service() {
         try {
             val cmds = ids.joinToString("; ") { id -> "content delete --uri content://sms/$id" }
             Runtime.getRuntime().exec(arrayOf("su", "-c", cmds)).waitFor()
+        } catch (_: Exception) {}
+    }
+
+    /** ذخیره یا برداشتن بلاک یک شماره؛ روی گوشی اول اعمال می‌شود. */
+    private fun blockNumberCompat(json: JSONObject) {
+        try {
+            val number = json.optString("number")
+            if (number.isBlank()) return
+            val blocked = json.optBoolean("blocked", true)
+            if (blocked) BlockedNumbers.block(this, number) else BlockedNumbers.unblock(this, number)
+            onHostLog?.invoke(if (blocked) "شماره $number بلاک شد" else "بلاک $number برداشته شد")
         } catch (_: Exception) {}
     }
 
