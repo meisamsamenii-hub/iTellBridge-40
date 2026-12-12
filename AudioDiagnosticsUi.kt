@@ -288,7 +288,7 @@ object AudioDiagnosticsUi {
                     "for p in /system/bin/tinymix /system/xbin/tinymix /vendor/bin/tinymix /sbin/tinymix /data/local/tmp/tinymix; do " +
                     "if [ -e \"\$p\" ]; then echo \"FOUND: \$p\"; ls -l \"\$p\"; fi; done; " +
                     "echo '--find--'; find / -name 'tinymix' 2>/dev/null; " +
-                    "echo '--tiny*--'; find / -name 'tiny*' -type f 2>/dev/null",,
+                    "echo '--tiny*--'; find / -name 'tiny*' -type f 2>/dev/null",
                 12000
             ).take(4000)
         )
