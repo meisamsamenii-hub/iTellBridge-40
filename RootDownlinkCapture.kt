@@ -339,38 +339,49 @@ class DownlinkCapture(
             val safeApk = apk.replace("'", "'\\''")
             val cmd = "exec app_process -Djava.class.path='$safeApk' /system/bin " +
                 "com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
-            return try {
-                val p = ProcessBuilder("su", "-c", cmd).start()
-                proc = p
-                stdout = p.inputStream
-                stderrThread = thread(name = "SamenDownlinkCapErr", isDaemon = true) {
-                    try {
-                        val reader = BufferedReader(InputStreamReader(p.errorStream))
-                        var line = reader.readLine()
-                        while (line != null) {
-                            when {
-                                line.contains("SAMEN-DL READY") -> ready = true
-                                line.contains("SAMEN-DL EXIT") ||
-                                    line.contains("SAMEN-DL INIT_FAIL") ||
-                                    line.contains("SAMEN-DL START_FAIL") ||
-                                    line.contains("SAMEN-DL READ_FAIL") -> failure = line
-                            }
-                            line = reader.readLine()
-                        }
-                    } catch (_: Throwable) {}
-                }
-                val deadline = SystemClock.elapsedRealtime() + HELPER_READY_MS
-                while (SystemClock.elapsedRealtime() < deadline) {
-                    if (ready) return true
-                    if (failure != null) break
-                    if (!p.isAlive) break
-                    sleepQuiet(50)
-                }
-                false
-            } catch (_: Throwable) {
-                false
-            }
+            return tryOpen(cmd, "app_process") ?: tryOpen(
+                cmd.replace("app_process", "app_process32"), "app_process32"
+            ) ?: false
         }
+
+    private fun tryOpen(cmd: String, label: String): Boolean? {
+        return try {
+            val p = ProcessBuilder("su", "-c", cmd).start()
+            proc = p
+            stdout = p.inputStream
+            stderrThread = thread(name = "SamenDownlinkCapErr", isDaemon = true) {
+                try {
+                    val reader = BufferedReader(InputStreamReader(p.errorStream))
+                    var line = reader.readLine()
+                    while (line != null) {
+                        when {
+                            line.contains("SAMEN-DL READY") -> ready = true
+                            line.contains("SAMEN-DL EXIT") ||
+                                line.contains("SAMEN-DL INIT_FAIL") ||
+                                line.contains("SAMEN-DL START_FAIL") ||
+                                line.contains("SAMEN-DL READ_FAIL") -> failure = line
+                        }
+                        line = reader.readLine()
+                    }
+                } catch (_: Throwable) {}
+            }
+            val deadline = SystemClock.elapsedRealtime() + HELPER_READY_MS
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (ready) return true
+                if (failure != null) break
+                if (!p.isAlive) break
+                // بعضی دستگاه‌ها خط READY را با تأخیر/بافر می‌فرستند؛ رسیدن PCM روی stdout نیز نشانهٔ آمادگی است.
+                try { if ((stdout?.available() ?: 0) > 0) ready = true } catch (_: Throwable) {}
+                sleepQuiet(50)
+            }
+            if (ready) true else {
+                try { p.destroy() } catch (_: Throwable) {}
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
         override fun read(buf: ByteArray): Int {
             val input = stdout ?: return -1
