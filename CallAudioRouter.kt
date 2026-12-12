@@ -210,15 +210,19 @@ class CallAudioRouter(
                 } catch (_: Exception) {}
                 try { ensureTinyCapBinary() } catch (_: Exception) {}
                 try { ensureTinyPlayBinary() } catch (_: Exception) {}
-                hostUplinkAlsaMode = true
-                hostUplinkMediaMode = false
-                injectionStatus = "تزریق Uplink: ALSA PCM تماس (hw:0,2)"
-                // ثبت تشخیصی tinymix حتی در حالت ALSA (برای گزارش دستگاه)
-                try {
-                    val tm = resolveTinyMixPath()
-                    val raw = if (tm != null) (try { suExec("$tm") } catch (_: Exception) { "" }) else ""
-                    lastTinymixListing = (if (raw.isNotBlank()) raw else "(tinymix در هیچ مسیری یافت نشد)") + "\n" + hardwareProbe()
-                } catch (_: Exception) {}
+                // اول کنترل‌های میکسر را امتحان می‌کنیم (AudioTrack + USAGE_MEDIA).
+                // اگر هیچ کنترلی اعمال نشد، به ALSA PCM (tinyplay روی hw:0,2) برمی‌گردیم.
+                try { enableRootIncallInjection(true) } catch (_: Exception) {}
+                if (rootAudioInjected) {
+                    hostUplinkAlsaMode = false
+                    hostUplinkMediaMode = true
+                    injectionStatus = "تزریق Uplink: AudioTrack + میکسر (${appliedMixerControls.size} کنترل)"
+                    try { startInjectionWatchdog() } catch (_: Exception) {}
+                } else {
+                    hostUplinkAlsaMode = true
+                    hostUplinkMediaMode = false
+                    injectionStatus = "تزریق Uplink: ALSA PCM تماس (hw:0,2)"
+                }
             } else {
                 setAudioRoute(ROUTE_SPEAKER)
                 try {
@@ -283,8 +287,7 @@ class CallAudioRouter(
      * نام واقعی کنترل‌ها از خود دستگاه خوانده شود، نه از یک لیست ثابت.
      */
     private fun enableRootIncallInjection(enable: Boolean) {
-        thread(name = "SamenRootMixer") {
-            try {
+        try {
                 if (enable) {
                     val tm = resolveTinyMixPath()
                     val raw = if (tm != null) (try { suExec("$tm") } catch (_: Exception) { "" }) else ""
@@ -298,7 +301,7 @@ class CallAudioRouter(
                             android.util.Log.i("SamenAudio", "tinymix NOT FOUND on device")
                             android.util.Log.i("SamenAudio", lastHardwareProbe.take(2000))
                         } catch (_: Exception) {}
-                        return@thread
+                        return
                     }
 
                     val discovered = discoverIncallRouteControls(raw)
@@ -360,7 +363,6 @@ class CallAudioRouter(
             } catch (e: Exception) {
                 injectionStatus = "خطا در تزریق Uplink: ${e.javaClass.simpleName}: ${e.message?.take(80)}"
             }
-        }
     }
 
     /** نام کنترل‌های میکسری که صدای رسانه را به مسیر ارسال تماس می‌برند. */
