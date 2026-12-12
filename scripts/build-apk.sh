@@ -124,6 +124,7 @@ done
 mkdir -p "$WORK/app/src/main/assets/fonts"
 [ -f "$ROOT/assets/fonts/Vazirmatn.ttf" ] && cp "$ROOT/assets/fonts/Vazirmatn.ttf" "$WORK/app/src/main/assets/fonts/Vazirmatn.ttf"
 [ -f "$ROOT/ussd_accessibility_config.xml" ] && cp "$ROOT/ussd_accessibility_config.xml" "$WORK/app/src/main/res/xml/"
+[ -f "$ROOT/file_paths.xml" ] && cp "$ROOT/file_paths.xml" "$WORK/app/src/main/res/xml/"
 
 if [ -n "${SAMEN_KEYSTORE:-}" ] && [ -f "${SAMEN_KEYSTORE}" ]; then
   cp "$SAMEN_KEYSTORE" "$WORK/app/samen_signing.jks"

@@ -1883,6 +1883,12 @@ class MainActivity : AppCompatActivity() {
             isIncoming,
             if (bluetoothHeadsetMode) "بلوتوث" else currentTransportLabel()
         )
+        val recordingEnabled = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
+            .getBoolean("call_recording_enabled", false)
+        if (recordingEnabled) {
+            val f = CallRecorder.start(this, number)
+            if (f != null) Toast.makeText(this, "ضبط مکالمه شروع شد", Toast.LENGTH_SHORT).show()
+        }
         acquireCallAudioFocus()
         MediaPlaybackGuard.onCallStarted(this)
         isMicMuted = false
@@ -2108,6 +2114,7 @@ class MainActivity : AppCompatActivity() {
         incomingRingSilenced = false
         callOverlayMinimized = false
         CallQualityLog.stop(this)
+        CallRecorder.stop()
         if (::inCallAvatarRing.isInitialized) IOS27.stopPulse(inCallAvatarRing)
         inCallVisualRinging = false
         stopLocalAudioBridge()

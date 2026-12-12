@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * Samen Pro v12.0 - Categorized Commercial Settings Sheet
@@ -301,6 +302,27 @@ object SettingsProManager {
                         onClick = onShowCallReport
                     ),
                     SettingRow(
+                        icon = "🎙️",
+                        title = "ضبط مکالمه",
+                        subtitle = "ضبط خودکار صدای تماس در گوشی دوم (استریو: طرف مقابل + شما)",
+                        switchOn = activity.getSharedPreferences("itell_cfg", android.content.Context.MODE_PRIVATE)
+                            .getBoolean("call_recording_enabled", false),
+                        onClick = {
+                            val prefs = activity.getSharedPreferences("itell_cfg", android.content.Context.MODE_PRIVATE)
+                            val now = !prefs.getBoolean("call_recording_enabled", false)
+                            prefs.edit().putBoolean("call_recording_enabled", now).apply()
+                            Toast.makeText(activity, if (now) "ضبط مکالمه روشن شد" else "ضبط مکالمه خاموش شد", Toast.LENGTH_SHORT).show()
+                        }
+                    ),
+                    SettingRow(
+                        icon = "📁",
+                        title = "ضبط‌های مکالمه",
+                        subtitle = "فهرست و اشتراک‌گذاری فایل‌های ضبط‌شده",
+                        badgeText = "فهرست",
+                        badgeColor = colCyan,
+                        onClick = { showRecordingsList(activity) }
+                    ),
+                    SettingRow(
                         icon = "🛡️",
                         title = "فیلتر ضد اکو و مکالمه هم‌زمان (Double-Talk)",
                         subtitle = "تغییر بین حالت خودکار، قوی و خاموش برای حذف کامل برگشت صدا",
@@ -498,5 +520,35 @@ object SettingsProManager {
         dlg.show()
         dlg.window?.setBackgroundDrawable(GradientDrawable().apply { setColor(colBg) })
         CommercialThemeEngine.applyFontRecursively(activity, dlg.window?.decorView)
+    }
+
+    private fun showRecordingsList(activity: Activity) {
+        val dir = CallRecorder.recordingsDir(activity)
+        val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+        if (files.isEmpty()) {
+            Toast.makeText(activity, "هنوز ضبطی وجود ندارد", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = files.map { it.name }.toTypedArray()
+        AlertDialog.Builder(activity)
+            .setTitle("ضبط‌های مکالمه")
+            .setItems(names) { _, which ->
+                val f = files[which]
+                try {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        activity, "${activity.packageName}.fileprovider", f
+                    )
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "audio/wav"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    activity.startActivity(Intent.createChooser(share, "اشتراک‌گذاری ضبط"))
+                } catch (_: Exception) {
+                    Toast.makeText(activity, f.absolutePath, Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("بستن", null)
+            .show()
     }
 }
