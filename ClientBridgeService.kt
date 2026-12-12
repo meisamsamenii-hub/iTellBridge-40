@@ -58,6 +58,7 @@ class ClientBridgeService : Service() {
     private var lastForwardedOutKey: String = ""
     private var lastForwardedOutTime: Long = 0L
     @Volatile private var loopRunning = false
+    @Volatile private var connecting = false
     @Volatile private var preferIpSwitch = false
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
     private val bgDiscovery = DiscoveryManager()
@@ -198,7 +199,7 @@ class ClientBridgeService : Service() {
                 onLog?.invoke("تلاش اتصال مجدد (IP=${targetHostIp.ifBlank { "—" }})")
                 val ipOk = targetHostIp.isNotBlank() && try { connectOnce(targetHostIp) } catch (_: Exception) { false }
                 if (!ipOk) {
-                    if (targetBtMac.isNotBlank()) {
+                    if (targetBtMac.isNotBlank() && !CallNetworkGuard.callActive) {
                         try { connectOnceBluetooth(targetBtMac) } catch (_: Exception) {}
                     }
                     if (!isConnected) ConnectionManager.onReconnectFailure()
@@ -376,9 +377,12 @@ class ClientBridgeService : Service() {
                         preferIpSwitch = false
                         val wifiConnected = connectOnce(targetHostIp, 1800)
                         if (!wifiConnected && !userManuallyDisconnected && !preferIpSwitch) {
-                            for (mac in buildCandidateBtMacs()) {
-                                if (isConnected || userManuallyDisconnected || preferIpSwitch) break
-                                connectOnceBluetooth(mac)
+                            // در طول تماس، سوییچ به بلوتوث باعث قطع/پرش صدا می‌شود؛ فقط وای‌فای را تلاش می‌کنیم.
+                            if (!CallNetworkGuard.callActive) {
+                                for (mac in buildCandidateBtMacs()) {
+                                    if (isConnected || userManuallyDisconnected || preferIpSwitch) break
+                                    connectOnceBluetooth(mac)
+                                }
                             }
                         }
                     } else if (connectionMode == "BT") {
@@ -409,6 +413,15 @@ class ClientBridgeService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun connectOnceBluetooth(btMac: String) {
+        if (btMac.isBlank()) return
+        // وای‌فای فعال است: اجازهٔ تخریب آن برای تلاش بلوتوث خودکار داده نمی‌شود.
+        if (isConnected && activeTransport == "IP" && connectionMode != "BT") {
+            onLog?.invoke("BT تلاش نادیده گرفته شد: وای‌فای فعال است")
+            return
+        }
+        if (isConnected && activeTransport == "BLUETOOTH") return
+        if (connecting) return
+        connecting = true
         try {
             disconnectSocket()
             val adapter = BluetoothBridgeHelper.getAdapter(this) ?: return
@@ -463,6 +476,7 @@ class ClientBridgeService : Service() {
         } catch (_: Exception) {
             onLog?.invoke("تلاش مجدد برای اتصال بلوتوث مستقیم...")
         } finally {
+            connecting = false
             val wasConnected = isConnected
             val switchingToWifi = preferIpSwitch
             isConnected = false
@@ -569,6 +583,9 @@ class ClientBridgeService : Service() {
     }
 
     private fun connectOnce(hostIp: String, timeoutMs: Int = 2500): Boolean {
+        if (isConnected && activeTransport == "IP") return true
+        if (connecting) return false
+        connecting = true
         var didConnect = false
         try {
             disconnectSocket()
@@ -644,6 +661,7 @@ class ClientBridgeService : Service() {
         } catch (e: Exception) {
             onLog?.invoke("تلاش مجدد برای اتصال به $hostIp...")
         } finally {
+            connecting = false
             val wasConnected = isConnected
             isConnected = false
             activeTransport = "NONE"

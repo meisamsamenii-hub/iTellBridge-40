@@ -1044,6 +1044,8 @@ class CallAudioRouter(
                     System.arraycopy(pcmFrame, 0, packetBuf, HEADER_BYTES, FRAME_BYTES)
                 }
 
+                CallRecorder.writeUplink(pcmFrame)
+
                 try {
                     sharedSocket?.send(DatagramPacket(packetBuf, packetBuf.size, targetAddr, learnedRemotePort))
                     txPacketsCount++
@@ -1128,6 +1130,8 @@ class CallAudioRouter(
 
             val payload = ByteArray(FRAME_BYTES)
             System.arraycopy(packet.data, HEADER_BYTES, payload, 0, FRAME_BYTES)
+
+            CallRecorder.writeDownlink(payload)
 
             val rms = computeFrameRms(payload, 0, FRAME_BYTES)
             downlinkEnergyRms = rms
