@@ -109,6 +109,8 @@ class DownlinkCapture(
     @Volatile private var running = false
     @Volatile var lastHelperDiagnostic: String = ""
     @Volatile var lastProbePeak: Int = 0
+    @Volatile var lastCandidateResults: String = ""
+    @Volatile var lastFullCommand: String = ""
     @Volatile private var currentSource: Source? = null
     private var worker: Thread? = null
     private val queue = ArrayBlockingQueue<ByteArray>(16)
@@ -174,18 +176,30 @@ class DownlinkCapture(
             attempt++
             var active: Source? = null
             var activeCand: Cand? = null
+            val candResults = StringBuilder()
 
             for (cand in candidates()) {
                 if (!running) break
                 state(if (attempt == 1) "در حال آزمون: ${cand.label}" else "تلاش مجدد: ${cand.label}")
-                val src = openCandidate(cand) ?: continue
+                val src = openCandidate(cand)
+                if (src == null) {
+                    candResults.appendLine("[${cand.label}] open=FAIL diag=${lastHelperDiagnostic.take(200)}")
+                    continue
+                }
                 val probeOk = probe(src)
                 if (src is HelperSource) {
+                    lastFullCommand = src.fullCommand
                     val base = (src.failure ?: if (probeOk) "READY, سیگنال دارد" else "READY ولی سکوت (peak=${lastProbePeak})")
                     lastHelperDiagnostic = if (src.fullStderr.isNotBlank()) "$base\n--- stderr ---\n${src.fullStderr}" else base
+                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} diag=${src.failure ?: "OK"}")
+                    if (src.fullStderr.isNotBlank()) candResults.appendLine("  stderr: ${src.fullStderr.take(500)}")
+                    if (src.fullCommand.isNotBlank()) candResults.appendLine("  cmd: ${src.fullCommand}")
                 }
                 if (src is AlsaSource) {
-                    lastHelperDiagnostic = (src.failure ?: if (probeOk) "ALSA READY, سیگنال دارد" else "ALSA READY ولی سکوت (peak=${lastProbePeak})")
+                    val base = (src.failure ?: if (probeOk) "ALSA READY, سیگنال دارد" else "ALSA READY ولی سکوت (peak=${lastProbePeak})")
+                    lastHelperDiagnostic = if (src.alsaStderr.isNotBlank()) "$base\n--- stderr ---\n${src.alsaStderr}" else base
+                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} diag=${src.failure ?: "OK"}")
+                    if (src.alsaStderr.isNotBlank()) candResults.appendLine("  stderr: ${src.alsaStderr.take(500)}")
                 }
                 if (probeOk) {
                     active = src
@@ -194,6 +208,7 @@ class DownlinkCapture(
                 }
                 src.close()
             }
+            lastCandidateResults = candResults.toString()
 
             // اگر هیچ منبعی سیگنال نداد، آخرین گزینه (میکروفون) با برچسب صریح باز می‌شود
             // تا تماس بی‌صدا نماند؛ اما هرگز Downlink اعلام نمی‌شود.
@@ -245,9 +260,12 @@ class DownlinkCapture(
             if (src is HelperSource) {
                 val diag = src.failure ?: "Helper باز نشد (READY نرسید)"
                 lastHelperDiagnostic = if (src.fullStderr.isNotBlank()) "$diag\n--- stderr ---\n${src.fullStderr}" else diag
+                // store for candidate tracking
+                (src as? HelperSource)?.let { /* failure already in src.failure */ }
             }
             if (src is AlsaSource) {
-                lastHelperDiagnostic = src.failure ?: "ALSA باز نشد"
+                val base = src.failure ?: "ALSA باز نشد"
+                lastHelperDiagnostic = if (src.alsaStderr.isNotBlank()) "$base\n--- stderr ---\n${src.alsaStderr}" else base
             }
             try { src.close() } catch (_: Throwable) {}
             return null
@@ -335,6 +353,9 @@ class DownlinkCapture(
         @Volatile var fullStderr: String = ""
         @Volatile private var stderrThread: Thread? = null
 
+        @Volatile var fullCommand: String = ""
+        @Volatile var exitCode: Int = -999
+
         fun open(): Boolean {
             val apk = context.applicationInfo.sourceDir
             if (apk.isNullOrBlank()) { failure = "APK path blank"; return false }
@@ -343,43 +364,66 @@ class DownlinkCapture(
                 val check = ProcessBuilder("su", "-c", "test -r '$apk' && echo OK || echo NO").start()
                 val out = check.inputStream.bufferedReader().readText().trim()
                 check.waitFor()
-                if (out != "OK") { failure = "APK not readable by root: $apk"; return false }
-            } catch (t: Throwable) { failure = "apk check failed: ${t.javaClass.simpleName}: ${t.message}" }
+                if (out != "OK") { failure = "APK not readable by root: $apk (got: $out)"; return false }
+            } catch (t: Throwable) { failure = "apk check failed: ${t.javaClass.simpleName}: ${t.message}"; return false }
 
             val safeApk = apk.replace("'", "'\\''")
-            val baseCmd = "exec app_process -Djava.class.path='$safeApk' /system/bin " +
-                "com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
-
-            // چند مسیر app_process را امتحان می‌کنیم (دستگاه‌های ۳۲/۶۴ بیتی متفاوت‌اند).
-            val binaries = listOf("app_process", "app_process32", "app_process64")
-            for (bin in binaries) {
-                val cmd = baseCmd.replace("app_process", bin, ignoreCase = false)
-                // فقط اگر باینری موجود باشد تلاش کن
+            // لیست راه‌اندازها: app_process (مختلف)، dalvikvm (اندروید قدیمی)
+            data class Launcher(val name: String, val bin: String, val buildCmd: (String) -> String)
+            val launchers = ArrayList<Launcher>()
+            for (bin in listOf("app_process32", "app_process", "app_process64")) {
                 val exists = try {
                     val pc = ProcessBuilder("su", "-c", "test -x /system/bin/$bin && echo OK").start()
                     val r = pc.inputStream.bufferedReader().readText().trim()
                     pc.waitFor(); r == "OK"
                 } catch (_: Throwable) { false }
-                if (!exists) continue
-                val res = tryOpen(cmd, bin)
-                if (res == true) return true
-                // اگر helper خطایی داده، برای تشخیص نگه دار
-                if (failure != null && fullStderr.isNotBlank()) {
-                    failure = "$failure\n--- stderr ---\n$fullStderr"
+                if (exists) launchers += Launcher(bin, bin) { execPrefix ->
+                    "${execPrefix}$bin -Djava.class.path='$safeApk' /system/bin com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
                 }
             }
-            if (failure == null) failure = "no app_process binary worked"
+            // dalvikvm (در برخی دستگاه‌های قدیمی)
+            val dvExists = try {
+                val pc = ProcessBuilder("su", "-c", "test -x /system/bin/dalvikvm && echo OK").start()
+                val r = pc.inputStream.bufferedReader().readText().trim()
+                pc.waitFor(); r == "OK"
+            } catch (_: Throwable) { false }
+            if (dvExists) launchers += Launcher("dalvikvm", "dalvikvm") { execPrefix ->
+                "${execPrefix}dalvikvm -cp '$safeApk' com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
+            }
+
+            for (launcher in launchers) {
+                for (useExec in listOf(true, false)) {
+                    val execPrefix = if (useExec) "exec " else ""
+                    val cmd = launcher.buildCmd(execPrefix)
+                    fullCommand = "su -c \"$cmd\""
+                    val res = tryOpen(fullCommand, cmd, launcher.name)
+                    if (res == true) return true
+                }
+            }
+            // همچنین شکل su 0 را امتحان کن
+            if (launchers.isNotEmpty()) {
+                val launcher = launchers.first()
+                val cmd = launcher.buildCmd("")
+                val altCmd = "su 0 sh -c '$cmd'"
+                fullCommand = altCmd
+                val res = tryOpenAlt(altCmd, cmd, launcher.name)
+                if (res == true) return true
+            }
+            if (failure == null) failure = "no launcher worked. lastCmd=${fullCommand}"
             return false
         }
 
-    private fun tryOpen(cmd: String, label: String): Boolean? {
+    private fun tryOpen(fullCmd: String, innerCmd: String, label: String): Boolean? {
         fullStderr = ""
         failure = null
         ready = false
+        exitCode = -999
+        var p: Process? = null
         return try {
-            val p = ProcessBuilder("su", "-c", cmd).start()
+            p = ProcessBuilder("su", "-c", innerCmd).start()
             proc = p
             stdout = p.inputStream
+            // stderr reader thread
             stderrThread = thread(name = "SamenDownlinkCapErr", isDaemon = true) {
                 val sb = StringBuilder()
                 try {
@@ -390,6 +434,7 @@ class DownlinkCapture(
                         fullStderr = sb.toString()
                         when {
                             line.contains("SAMEN-DL READY") -> ready = true
+                            line.contains("SAMEN-DL BOOT") -> {} // just log
                             line.contains("SAMEN-DL EXIT") ||
                                 line.contains("SAMEN-DL INIT_FAIL") ||
                                 line.contains("SAMEN-DL START_FAIL") ||
@@ -403,19 +448,98 @@ class DownlinkCapture(
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (ready) return true
                 if (failure != null) break
-                if (!p.isAlive) break
+                if (!p.isAlive) {
+                    // process exited; wait a bit for stderr to be captured
+                    try { Thread.sleep(200) } catch (_: Throwable) {}
+                    break
+                }
+                // Also check if stdout has data (binary PCM) - indicates helper started
+                try {
+                    if ((stdout?.available() ?: 0) > 0) {
+                        // Could be binary data; treat as ready
+                        ready = true
+                    }
+                } catch (_: Throwable) {}
+                sleepQuiet(50)
+            }
+            if (ready) true else {
+                try { Thread.sleep(200) } catch (_: Throwable) {}
+                try { exitCode = p.exitValue() } catch (_: Throwable) { exitCode = -1 }
+                if (failure == null) {
+                    if (fullStderr.isNotBlank()) {
+                        failure = fullStderr.trim().lines().lastOrNull()
+                    } else if (exitCode >= 0) {
+                        failure = "process exited (code=$exitCode) with no output. cmd=$innerCmd"
+                    } else {
+                        failure = "READY not reached (no output). cmd=$innerCmd"
+                    }
+                }
+                try { p.destroy() } catch (_: Throwable) {}
+                proc = null
+                stdout = null
+                null
+            }
+        } catch (t: Throwable) {
+            failure = "${t.javaClass.simpleName}: ${t.message}. cmd=$innerCmd"
+            try { p?.destroy() } catch (_: Throwable) {}
+            null
+        }
+    }
+
+    /** شکل جایگزین su (su 0 sh -c ...) برای دستگاه‌هایی که su -c را درست اجرا نمی‌کنند. */
+    private fun tryOpenAlt(fullCmd: String, innerCmd: String, label: String): Boolean? {
+        fullStderr = ""
+        failure = null
+        ready = false
+        exitCode = -999
+        var p: Process? = null
+        return try {
+            p = ProcessBuilder("su", "0", "sh", "-c", innerCmd).start()
+            proc = p
+            stdout = p.inputStream
+            stderrThread = thread(name = "SamenDownlinkCapErr2", isDaemon = true) {
+                val sb = StringBuilder()
+                try {
+                    val reader = BufferedReader(InputStreamReader(p.errorStream))
+                    var line = reader.readLine()
+                    while (line != null) {
+                        sb.append(line).append('\n')
+                        fullStderr = sb.toString()
+                        when {
+                            line.contains("SAMEN-DL READY") -> ready = true
+                            line.contains("SAMEN-DL EXIT") || line.contains("SAMEN-DL INIT_FAIL") ||
+                                line.contains("SAMEN-DL START_FAIL") || line.contains("SAMEN-DL READ_FAIL") -> failure = line
+                        }
+                        line = reader.readLine()
+                    }
+                } catch (_: Throwable) {}
+            }
+            val deadline = SystemClock.elapsedRealtime() + HELPER_READY_MS
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (ready) return true
+                if (failure != null) break
+                if (!p.isAlive) {
+                    try { Thread.sleep(200) } catch (_: Throwable) {}
+                    break
+                }
                 try { if ((stdout?.available() ?: 0) > 0) ready = true } catch (_: Throwable) {}
                 sleepQuiet(50)
             }
             if (ready) true else {
-                // capture any remaining stderr
-                try { Thread.sleep(100) } catch (_: Throwable) {}
-                if (failure == null && fullStderr.isNotBlank()) failure = fullStderr.trim().lines().lastOrNull()
+                try { Thread.sleep(200) } catch (_: Throwable) {}
+                try { exitCode = p.exitValue() } catch (_: Throwable) { exitCode = -1 }
+                if (failure == null) {
+                    if (fullStderr.isNotBlank()) failure = fullStderr.trim().lines().lastOrNull()
+                    else if (exitCode >= 0) failure = "process exited (code=$exitCode) with no output. cmd=$innerCmd"
+                    else failure = "READY not reached (no output). cmd=$innerCmd"
+                }
                 try { p.destroy() } catch (_: Throwable) {}
+                proc = null; stdout = null
                 null
             }
         } catch (t: Throwable) {
-            failure = "${t.javaClass.simpleName}: ${t.message}"
+            failure = "${t.javaClass.simpleName}: ${t.message}. cmd=$innerCmd"
+            try { p?.destroy() } catch (_: Throwable) {}
             null
         }
     }
@@ -459,6 +583,7 @@ class DownlinkCapture(
         private var stdout: InputStream? = null
         @Volatile private var ready = false
         @Volatile var failure: String? = null
+        @Volatile var alsaStderr: String = ""
         @Volatile private var stderrThread: Thread? = null
 
         fun open(): Boolean {
@@ -471,16 +596,25 @@ class DownlinkCapture(
                 proc = p
                 stdout = p.inputStream
                 stderrThread = thread(name = "SamenAlsaCapErr", isDaemon = true) {
+                    val sb = StringBuilder()
                     try {
                         val reader = BufferedReader(InputStreamReader(p.errorStream))
                         var line = reader.readLine()
                         while (line != null) {
-                            if (line.contains("fail", true) || line.contains("error", true) || line.contains("unable", true)) {
+                            sb.append(line).append('\n')
+                            if (line.contains("fail", true) || line.contains("error", true) ||
+                                line.contains("unable", true) || line.contains("no such", true)) {
                                 failure = line
                             }
                             line = reader.readLine()
                         }
                     } catch (_: Throwable) {}
+                    if (failure == null && sb.isNotBlank()) {
+                        // keep full stderr for diagnostics
+                        failure = null
+                    }
+                    // store stderr in a field for diagnostics
+                    alsaStderr = sb.toString()
                 }
                 Thread.sleep(300)
                 if (!p.isAlive) {

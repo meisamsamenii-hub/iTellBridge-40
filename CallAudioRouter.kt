@@ -213,6 +213,12 @@ class CallAudioRouter(
                 hostUplinkAlsaMode = true
                 hostUplinkMediaMode = false
                 injectionStatus = "تزریق Uplink: ALSA PCM تماس (hw:0,2)"
+                // ثبت تشخیصی tinymix حتی در حالت ALSA (برای گزارش دستگاه)
+                try {
+                    val tm = resolveTinyMixPath()
+                    val raw = if (tm != null) (try { suExec("$tm") } catch (_: Exception) { "" }) else ""
+                    lastTinymixListing = (if (raw.isNotBlank()) raw else "(tinymix در هیچ مسیری یافت نشد)") + "\n" + hardwareProbe()
+                } catch (_: Exception) {}
             } else {
                 setAudioRoute(ROUTE_SPEAKER)
                 try {
@@ -1172,14 +1178,26 @@ class CallAudioRouter(
     private fun playoutLoopAlsa() {
         var proc: Process? = null
         try {
-            val tp = ensureTinyPlayBinary() ?: return
+            val tp = ensureTinyPlayBinary() ?: run { injectionStatus = "tinyplay باینری یافت نشد"; return }
             proc = ProcessBuilder("su", "-c", "$tp - -D 0 -d 2 -c 1 -r $SAMPLE_RATE -b 16").start()
             val out = proc.outputStream
+            // stderr reader for tinyplay
+            thread(name = "SamenTinyPlayErr", isDaemon = true) {
+                try {
+                    val reader = java.io.BufferedReader(java.io.InputStreamReader(proc.errorStream))
+                    var line = reader.readLine()
+                    while (line != null) {
+                        android.util.Log.w("SamenAudio", "tinyplay stderr: $line")
+                        line = reader.readLine()
+                    }
+                } catch (_: Exception) {}
+            }
             uplinkPlayoutStarted = true
             val silence = ByteArray(FRAME_BYTES)
             var lastFrame: ByteArray? = null
             var plcCount = 0
             var primed = false
+            var consecutiveErrors = 0
             while (isStreaming) {
                 if (!primed) {
                     val need = jitterTargetFrames.coerceIn(2, 5)
@@ -1192,7 +1210,15 @@ class CallAudioRouter(
                 playoutLatencyMs = (playbackQueue.size + 4) * 20
                 val frame = playbackQueue.poll(24, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (frame != null) {
-                    try { out.write(frame); out.flush() } catch (_: Exception) { break }
+                    try {
+                        out.write(frame); out.flush()
+                        consecutiveErrors = 0
+                    } catch (e: Exception) {
+                        consecutiveErrors++
+                        android.util.Log.w("SamenAudio", "tinyplay write fail: ${e.javaClass.simpleName}: ${e.message}")
+                        if (consecutiveErrors > 5) break
+                        continue
+                    }
                     uplinkPlayoutFramesWritten++
                     lastFrame = frame
                     plcCount = 0
@@ -1374,6 +1400,8 @@ class CallAudioRouter(
             appendLine("uplinkPlayoutStarted=$uplinkPlayoutStarted")
             appendLine("downlinkMode=$downlinkMode")
             appendLine("downlinkHelperDiagnostic=${downlinkCapture?.lastHelperDiagnostic}")
+            appendLine("downlinkCandidateResults=${downlinkCapture?.lastCandidateResults}")
+            appendLine("downlinkFullCommand=${downlinkCapture?.lastFullCommand}")
             appendLine("downlinkProbePeak=${downlinkCapture?.lastProbePeak}")
             appendLine("learnedRemoteAddress=${learnedRemoteAddress?.hostAddress}")
             appendLine("learnedRemotePort=$learnedRemotePort")

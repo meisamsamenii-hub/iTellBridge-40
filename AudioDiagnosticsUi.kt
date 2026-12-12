@@ -400,6 +400,10 @@ object AudioDiagnosticsUi {
                 else "نتیجه: مسیر واقعی تماس به دست نیامد؛ جریان فعلی جایگزین است ❌"
             )
             out(if (bestPeak > 0) "سیگنال دیده شد (peak=$bestPeak)" else "همه نمونه‌ها صفر بودند")
+            out("--- تشخیص Helper ---")
+            out("lastHelperDiagnostic=${cap.lastHelperDiagnostic}")
+            out("lastCandidateResults=${cap.lastCandidateResults}")
+            out("lastFullCommand=${cap.lastFullCommand}")
             out("برای نتیجه معتبر باید در حین تماس واقعی و با صحبت مخاطب اجرا شود.")
         } finally {
             cap.release()
