@@ -181,7 +181,8 @@ class DownlinkCapture(
                 val src = openCandidate(cand) ?: continue
                 val probeOk = probe(src)
                 if (src is HelperSource) {
-                    lastHelperDiagnostic = (src.failure ?: if (probeOk) "READY, سیگنال دارد" else "READY ولی سکوت (peak=${lastProbePeak})")
+                    val base = (src.failure ?: if (probeOk) "READY, سیگنال دارد" else "READY ولی سکوت (peak=${lastProbePeak})")
+                    lastHelperDiagnostic = if (src.fullStderr.isNotBlank()) "$base\n--- stderr ---\n${src.fullStderr}" else base
                 }
                 if (src is AlsaSource) {
                     lastHelperDiagnostic = (src.failure ?: if (probeOk) "ALSA READY, سیگنال دارد" else "ALSA READY ولی سکوت (peak=${lastProbePeak})")
@@ -242,7 +243,8 @@ class DownlinkCapture(
         }
         if (!opened) {
             if (src is HelperSource) {
-                lastHelperDiagnostic = src.failure ?: "Helper باز نشد (READY نرسید)"
+                val diag = src.failure ?: "Helper باز نشد (READY نرسید)"
+                lastHelperDiagnostic = if (src.fullStderr.isNotBlank()) "$diag\n--- stderr ---\n${src.fullStderr}" else diag
             }
             if (src is AlsaSource) {
                 lastHelperDiagnostic = src.failure ?: "ALSA باز نشد"
@@ -330,30 +332,62 @@ class DownlinkCapture(
         private var stdout: InputStream? = null
         @Volatile private var ready = false
         @Volatile var failure: String? = null
+        @Volatile var fullStderr: String = ""
         @Volatile private var stderrThread: Thread? = null
 
         fun open(): Boolean {
             val apk = context.applicationInfo.sourceDir
-            if (apk.isNullOrBlank()) return false
-            // مسیر APK ممکن است فاصله داشته باشد؛ با کوتیشن امن می‌شود.
+            if (apk.isNullOrBlank()) { failure = "APK path blank"; return false }
+            // بررسی دسترسی روت به APK قبل از اجرای helper
+            try {
+                val check = ProcessBuilder("su", "-c", "test -r '$apk' && echo OK || echo NO").start()
+                val out = check.inputStream.bufferedReader().readText().trim()
+                check.waitFor()
+                if (out != "OK") { failure = "APK not readable by root: $apk"; return false }
+            } catch (t: Throwable) { failure = "apk check failed: ${t.javaClass.simpleName}: ${t.message}" }
+
             val safeApk = apk.replace("'", "'\\''")
-            val cmd = "exec app_process -Djava.class.path='$safeApk' /system/bin " +
+            val baseCmd = "exec app_process -Djava.class.path='$safeApk' /system/bin " +
                 "com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
-            return tryOpen(cmd, "app_process") ?: tryOpen(
-                cmd.replace("app_process", "app_process32"), "app_process32"
-            ) ?: false
+
+            // چند مسیر app_process را امتحان می‌کنیم (دستگاه‌های ۳۲/۶۴ بیتی متفاوت‌اند).
+            val binaries = listOf("app_process", "app_process32", "app_process64")
+            for (bin in binaries) {
+                val cmd = baseCmd.replace("app_process", bin, ignoreCase = false)
+                // فقط اگر باینری موجود باشد تلاش کن
+                val exists = try {
+                    val pc = ProcessBuilder("su", "-c", "test -x /system/bin/$bin && echo OK").start()
+                    val r = pc.inputStream.bufferedReader().readText().trim()
+                    pc.waitFor(); r == "OK"
+                } catch (_: Throwable) { false }
+                if (!exists) continue
+                val res = tryOpen(cmd, bin)
+                if (res == true) return true
+                // اگر helper خطایی داده، برای تشخیص نگه دار
+                if (failure != null && fullStderr.isNotBlank()) {
+                    failure = "$failure\n--- stderr ---\n$fullStderr"
+                }
+            }
+            if (failure == null) failure = "no app_process binary worked"
+            return false
         }
 
     private fun tryOpen(cmd: String, label: String): Boolean? {
+        fullStderr = ""
+        failure = null
+        ready = false
         return try {
             val p = ProcessBuilder("su", "-c", cmd).start()
             proc = p
             stdout = p.inputStream
             stderrThread = thread(name = "SamenDownlinkCapErr", isDaemon = true) {
+                val sb = StringBuilder()
                 try {
                     val reader = BufferedReader(InputStreamReader(p.errorStream))
                     var line = reader.readLine()
                     while (line != null) {
+                        sb.append(line).append('\n')
+                        fullStderr = sb.toString()
                         when {
                             line.contains("SAMEN-DL READY") -> ready = true
                             line.contains("SAMEN-DL EXIT") ||
@@ -370,15 +404,18 @@ class DownlinkCapture(
                 if (ready) return true
                 if (failure != null) break
                 if (!p.isAlive) break
-                // بعضی دستگاه‌ها خط READY را با تأخیر/بافر می‌فرستند؛ رسیدن PCM روی stdout نیز نشانهٔ آمادگی است.
                 try { if ((stdout?.available() ?: 0) > 0) ready = true } catch (_: Throwable) {}
                 sleepQuiet(50)
             }
             if (ready) true else {
+                // capture any remaining stderr
+                try { Thread.sleep(100) } catch (_: Throwable) {}
+                if (failure == null && fullStderr.isNotBlank()) failure = fullStderr.trim().lines().lastOrNull()
                 try { p.destroy() } catch (_: Throwable) {}
                 null
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            failure = "${t.javaClass.simpleName}: ${t.message}"
             null
         }
     }
@@ -563,6 +600,8 @@ object RootAudioHelper {
 
         val out = BufferedOutputStream(FileOutputStream(FileDescriptor.out), 8192)
         startParentWatchdog()
+        try { System.err.println("SAMEN-DL BOOT uid=${android.os.Process.myUid()} cp=${System.getProperty("java.class.path")}") } catch (_: Throwable) {}
+        System.err.flush()
 
         var rec: AudioRecord? = null
         try {

@@ -175,6 +175,9 @@ class MainActivity : AppCompatActivity() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 val sb = StringBuilder()
+                sb.append("=== Samen Pro Crash ===\n")
+                sb.append("time: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.getDefault()).format(java.util.Date())}\n")
+                sb.append("thread: ${thread.name}\n")
                 sb.append(throwable.javaClass.name).append(": ").append(throwable.message).append('\n')
                 for (el in throwable.stackTrace.take(40)) sb.append("    at ").append(el).append('\n')
                 var cause = throwable.cause
@@ -184,6 +187,10 @@ class MainActivity : AppCompatActivity() {
                     cause = cause.cause
                 }
                 getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit().putString("last_crash", sb.toString().take(3900)).apply()
+                try {
+                    val dir = applicationContext.getExternalFilesDir(null) ?: applicationContext.filesDir
+                    java.io.File(dir, "SamenCrash.txt").writeText(sb.toString())
+                } catch (_: Throwable) {}
             } catch (_: Exception) {}
             prevHandler?.uncaughtException(thread, throwable)
         }
