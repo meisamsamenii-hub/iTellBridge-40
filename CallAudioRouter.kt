@@ -1086,6 +1086,7 @@ class CallAudioRouter(
         val pending = HashMap<Int, ByteArray>()
         var nextExpected = 0
         var haveAnchor = false
+        var nextExpectedSinceMs = System.currentTimeMillis()
         var lastRxWallTime = System.currentTimeMillis()
         var jitterMs = 0.0
 
@@ -1146,6 +1147,7 @@ class CallAudioRouter(
             if (!haveAnchor) {
                 nextExpected = seq
                 haveAnchor = true
+                nextExpectedSinceMs = now
             }
 
             val diff = seq - nextExpected
@@ -1155,12 +1157,38 @@ class CallAudioRouter(
                     // جهش بزرگ (اتصال دوباره یا شماره‌گذاری از نو) → همگام‌سازی مجدد
                     pending.clear()
                     nextExpected = seq
+                    nextExpectedSinceMs = now
                     pending[seq] = payload
                 }
                 // بستهٔ تکراری (ارسال دوباره برای جبران گم‌شدن): نادیده گرفته می‌شود،
                 // نه شمرده به‌عنوان گم‌شده.
                 diff in -4..-1 -> {}
                 else -> lostPacketsCount++
+            }
+
+            // محدود کردن اندازهٔ بافر pending برای جلوگیری از رشد نامحدود حافظه
+            // در شرایط ازدحام/ازدست‌رفتن شدید.
+            if (pending.size > 100) {
+                pending.clear()
+                nextExpected = seq
+                nextExpectedSinceMs = now
+                pending[seq] = payload
+            }
+
+            // جبران گم‌شدن بسته: اگر بستهٔ مورد انتظار نرسیده اما بسته‌های بعدی
+            // در بافر موجودند و مدتی از مهلت رسیدنش گذشته، آن را گم‌شده حساب
+            // کرده و از رویش می‌گذریم تا پخش متوقف نشود. (پیش از این بندبازی
+            // باعث می‌شد با یک بستهٔ گم‌شده، کل جریان صدا متوقف شود.)
+            var skipGuard = 0
+            while (pending.isNotEmpty() && !pending.containsKey(nextExpected) && skipGuard < 8) {
+                val minKey = pending.keys.minOrNull() ?: break
+                if (minKey <= nextExpected) break
+                if (minKey - nextExpected > 64) break
+                if (now - nextExpectedSinceMs < 40L) break
+                lostPacketsCount++
+                nextExpected++
+                nextExpectedSinceMs = now
+                skipGuard++
             }
 
             while (pending.isNotEmpty()) {
@@ -1171,6 +1199,7 @@ class CallAudioRouter(
                     lostPacketsCount++
                 }
                 nextExpected++
+                nextExpectedSinceMs = System.currentTimeMillis()
             }
         }
     }
