@@ -198,6 +198,22 @@ class MainActivity : AppCompatActivity() {
         bluetoothHeadsetMode = !getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getBoolean("direct_wifi_voice_v96", true)
         selectedSimSlot = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).getInt("selected_sim_slot", -1)
 
+        // در نسخهٔ گوشی اول، اگر روت در دسترس باشد، مسیر صدا به‌صورت پیش‌فرض
+        // روی حالت HD (ضبط دیجیتال از مکالمه + تزریق ALSA) قرار می‌گیرد،
+        // نه حالت هندزفری بلوتوث.
+        if (Edition.IS_LITE) {
+            Thread {
+                try {
+                    if (DownlinkCapture.hasRoot()) {
+                        getSharedPreferences("itell_cfg", Context.MODE_PRIVATE).edit()
+                            .putBoolean("direct_wifi_voice_v96", true)
+                            .apply()
+                        runOnUiThread { bluetoothHeadsetMode = false }
+                    }
+                } catch (_: Exception) {}
+            }.start()
+        }
+
         SamenGlass.tuneWindow(this)
         rootFrame = FrameLayout(this).apply {
             if (ThemeManager.isDark(this@MainActivity)) {
