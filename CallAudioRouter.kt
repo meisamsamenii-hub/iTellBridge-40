@@ -505,7 +505,7 @@ class CallAudioRouter(
         }
         // 3) جستجوی کامل
         try {
-            val out = suExec("find / -name 'tinymix' 2>/dev/null | head -5").trim()
+            val out = suExec("find / -name 'tinymix' 2>/dev/null").trim()
             val first = out.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
             if (!first.isNullOrBlank()) {
                 tinyMixPath = first
@@ -530,8 +530,8 @@ class CallAudioRouter(
         run("command -v tinymix", "command -v tinymix 2>&1")
         run("ls /system/bin tiny", "ls /system/bin 2>/dev/null | grep -i tiny")
         run("ls /system/xbin tiny", "ls /system/xbin 2>/dev/null | grep -i tiny")
-        run("find tinymix", "find / -name 'tinymix' 2>/dev/null | head")
-        run("find tiny*", "find / -name 'tiny*' -type f 2>/dev/null | head")
+        run("find tinymix", "find / -name 'tinymix' 2>/dev/null")
+        run("find tiny*", "find / -name 'tiny*' -type f 2>/dev/null")
         run("amixer/tiny tools", "command -v amixer 2>&1; command -v tinyplay 2>&1; command -v tinycap 2>&1; command -v tinypcminfo 2>&1; ls /system/bin 2>/dev/null | grep -iE 'tiny|amixer|alsamixer'")
         run("asound cards", "cat /proc/asound/cards 2>&1")
         run("asound pcm", "cat /proc/asound/pcm 2>&1")
@@ -539,10 +539,10 @@ class CallAudioRouter(
         run("HAL audio", "ls /system/lib/hw 2>/dev/null | grep -i audio")
         run("getenforce", "getenforce 2>&1")
         run("pm path", "pm path com.bridge.itell 2>&1")
-        run("mixer_paths files", "find / -name 'mixer_paths*.xml' 2>/dev/null | head")
-        run("mixer_paths voice", "grep -rl 'incall' /vendor/etc /system/etc 2>/dev/null | head")
-        run("filtered tinymix", "(/data/local/tmp/tinymix 2>/dev/null || tinymix) | grep -iE 'voice|call|uplink|downlink|incall|multimedia|music|slim|aif|tx|rx|mixer' | head -80")
-        run("tinycap probe (1s)", "timeout 2 /data/local/tmp/tinycap -- -D 0 -d 2 -c 1 -r 16000 -b 16 -t 1 2>&1 | head -c 200")
+        run("mixer_paths files", "find / -name 'mixer_paths*.xml' 2>/dev/null")
+        run("mixer_paths voice", "grep -rl 'incall' /vendor/etc /system/etc 2>/dev/null")
+        run("filtered tinymix", "(/data/local/tmp/tinymix 2>/dev/null || tinymix) | grep -iE 'voice|call|uplink|downlink|incall|multimedia|music|slim|aif|tx|rx|mixer'")
+        run("tinycap probe (1s)", "timeout 2 /data/local/tmp/tinycap -- -D 0 -d 2 -c 1 -r 16000 -b 16 -t 1 2>&1")
         val s = sb.toString()
         lastHardwareProbe = s
         return s
