@@ -485,7 +485,7 @@ class CallAudioRouter(
         try {
             val out = suExec("command -v tinymix 2>&1").trim()
             if (out.isNotBlank() && !out.contains("not found", true) && !out.contains("No such", true)) {
-                tinyMixPath = out.lines().firstOrNull { it.isNotBlank() }?.trim()
+                tinyMixPath = out.split("\n").firstOrNull { it.isNotBlank() }?.trim()
                 if (!tinyMixPath.isNullOrBlank()) return tinyMixPath
             }
         } catch (_: Exception) {}

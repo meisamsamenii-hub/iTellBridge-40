@@ -477,7 +477,7 @@ class DownlinkCapture(
                 try { exitCode = p.exitValue() } catch (_: Throwable) { exitCode = -1 }
                 if (failure == null) {
                     if (fullStderr.isNotBlank()) {
-                        failure = fullStderr.trim().lines().lastOrNull()
+                        failure = fullStderr.trim().split("\n").lastOrNull()
                     } else if (exitCode >= 0) {
                         failure = "process exited (code=$exitCode) with no output. cmd=$innerCmd"
                     } else {
@@ -539,7 +539,7 @@ class DownlinkCapture(
                 try { Thread.sleep(200) } catch (_: Throwable) {}
                 try { exitCode = p.exitValue() } catch (_: Throwable) { exitCode = -1 }
                 if (failure == null) {
-                    if (fullStderr.isNotBlank()) failure = fullStderr.trim().lines().lastOrNull()
+                    if (fullStderr.isNotBlank()) failure = fullStderr.trim().split("\n").lastOrNull()
                     else if (exitCode >= 0) failure = "process exited (code=$exitCode) with no output. cmd=$innerCmd"
                     else failure = "READY not reached (no output). cmd=$innerCmd"
                 }
@@ -578,7 +578,8 @@ class DownlinkCapture(
             try {
                 val p = proc
                 if (p != null && p.isAliveCompat()) {
-                    p.waitFor(300, TimeUnit.MILLISECONDS)
+                    val dl = System.currentTimeMillis() + 300
+                    while (p.isAliveCompat() && System.currentTimeMillis() < dl) { Thread.sleep(20) }
                     if (p.isAliveCompat()) p.destroy()
                 }
             } catch (_: Throwable) {}
@@ -664,7 +665,8 @@ class DownlinkCapture(
             try {
                 val p = proc
                 if (p != null && p.isAliveCompat()) {
-                    p.waitFor(300, TimeUnit.MILLISECONDS)
+                    val dl = System.currentTimeMillis() + 300
+                    while (p.isAliveCompat() && System.currentTimeMillis() < dl) { Thread.sleep(20) }
                     if (p.isAliveCompat()) p.destroy()
                 }
             } catch (_: Throwable) {}
