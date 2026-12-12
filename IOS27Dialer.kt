@@ -248,7 +248,7 @@ class IOS27Dialer(
             }
             isClickable = true
             isLongClickable = true
-            background = IOS27.withRipple(IOS27.glass(context, 36), 0x33FFFFFF)
+            background = IOS27.withRipple(IOS27.glass(context, IOS27.RADIUS_KEY), 0x33FFFFFF)
             setOnClickListener { append(key.digit) }
             if (key.digit == "0") {
                 setOnLongClickListener {

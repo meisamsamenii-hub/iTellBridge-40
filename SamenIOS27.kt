@@ -68,6 +68,15 @@ object IOS27 {
     const val L_TEXT_MUTED = 0xFF5F6672.toInt()
     const val L_TEXT_DIM = 0xFF9AA0AB.toInt()
 
+    // ---------- Design tokens (One UI 9 style) ----------
+    const val RADIUS_KEY = 20
+    const val RADIUS_CARD = 16
+    const val RADIUS_SHEET = 24
+    const val TEXT_TITLE = 17f
+    const val TEXT_BODY = 14f
+    const val TEXT_CAPTION = 12.5f
+    const val TEXT_LABEL = 11f
+
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
 
