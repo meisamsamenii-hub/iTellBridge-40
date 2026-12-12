@@ -962,6 +962,8 @@ class CallAudioRouter(
             try {
                 sharedSocket?.send(DatagramPacket(packetBuf, packetBuf.size, target, learnedRemotePort))
                 txPacketsCount++
+                // تکرار بسته برای جبران گم‌شدن در شبکه (FEC ساده).
+                sharedSocket?.send(DatagramPacket(packetBuf, packetBuf.size, target, learnedRemotePort))
             } catch (_: Exception) {}
         }
     }
@@ -1045,6 +1047,8 @@ class CallAudioRouter(
                 try {
                     sharedSocket?.send(DatagramPacket(packetBuf, packetBuf.size, targetAddr, learnedRemotePort))
                     txPacketsCount++
+                    // تکرار بسته برای جبران گم‌شدن در شبکه (FEC ساده).
+                    sharedSocket?.send(DatagramPacket(packetBuf, packetBuf.size, targetAddr, learnedRemotePort))
                 } catch (_: Exception) {}
             }
         } catch (_: Exception) {
@@ -1143,6 +1147,9 @@ class CallAudioRouter(
                     nextExpected = seq
                     pending[seq] = payload
                 }
+                // بستهٔ تکراری (ارسال دوباره برای جبران گم‌شدن): نادیده گرفته می‌شود،
+                // نه شمرده به‌عنوان گم‌شده.
+                diff in -4..-1 -> {}
                 else -> lostPacketsCount++
             }
 
