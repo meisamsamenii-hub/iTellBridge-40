@@ -287,13 +287,13 @@ object AudioDiagnosticsUi {
                 "command -v tinymix 2>&1; " +
                     "for p in /system/bin/tinymix /system/xbin/tinymix /vendor/bin/tinymix /sbin/tinymix /data/local/tmp/tinymix; do " +
                     "if [ -e \"\$p\" ]; then echo \"FOUND: \$p\"; ls -l \"\$p\"; fi; done; " +
-                    "echo '--find--'; find / -name 'tinymix' 2>/dev/null | head; " +
-                    "echo '--tiny*--'; find / -name 'tiny*' -type f 2>/dev/null | head",
+                    "echo '--find--'; find / -name 'tinymix' 2>/dev/null; " +
+                    "echo '--tiny*--'; find / -name 'tiny*' -type f 2>/dev/null",,
                 12000
             ).take(4000)
         )
         out("-- tinymix (اجرا اگر موجود باشد) --")
-        out(runSu("tinymix 2>&1 || echo '(tinymix موجود نیست)'", 8000).take(4000))
+        out(runSu("/data/local/tmp/tinymix 2>&1 || tinymix 2>&1 || echo '(tinymix موجود نیست)'", 8000).take(4000))
         out("-- amixer / ابزارهای tiny --")
         out(
             runSu(
@@ -309,7 +309,7 @@ object AudioDiagnosticsUi {
         out("-- رشته‌های مسیر در HAL --")
         out(
             runSu(
-                "for f in /system/lib/hw/audio.primary.*.so; do echo \"# \$f\"; strings \$f | grep -iE 'incall|voice|downlink|uplink|slim|mixer|multimedia' | sort -u | head -60; done",
+                "for f in /system/lib/hw/audio.primary.*.so; do echo \"# \$f\"; grep -aioE 'incall|voice|downlink|uplink|slim|mixer|multimedia' \"\$f\" 2>/dev/null; done",
                 15000
             ).take(4000)
         )
