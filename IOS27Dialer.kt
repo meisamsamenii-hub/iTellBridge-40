@@ -130,10 +130,12 @@ class IOS27Dialer(
         })
 
         // ---------- T9 suggestions ----------
+        // ارتفاع ثابت برای ردیف پیشنهادها: وقتی پیشنهاد ظاهر می‌شود،
+        // صفحه‌کلید به پایین هل داده نمی‌شود (مثل شماره‌گیر خود گوشی).
         val suggestionScroll = android.widget.HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
             )
         }
         suggestionRow = LinearLayout(context).apply {
