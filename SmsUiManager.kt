@@ -739,6 +739,11 @@ class SmsUiManager(
         }
     }
 
+    fun isChatOpenWith(address: String): Boolean {
+        val active = activeChatAddress ?: return false
+        return normalizePhone(active) == normalizePhone(address)
+    }
+
     private fun openChat(address: String) {
         msgSelMode = false
         selectedMsgKeys.clear()

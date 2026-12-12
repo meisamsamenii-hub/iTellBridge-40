@@ -1336,6 +1336,15 @@ class HostBridgeService : Service() {
                     } catch (_: Exception) {}
                 }
             }
+            // Fallback via root shell if content provider did not update anything.
+            if (updated == 0) {
+                try {
+                    val escapedTail = tail.replace("'", "")
+                    val cmd = "content update --uri content://sms --bind read:i:1 --where \"address LIKE '%$escapedTail%' AND read=0\""
+                    Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)).waitFor()
+                    updated = 1
+                } catch (_: Exception) {}
+            }
             onHostLog?.invoke("خوانده‌شده شد: $updated پیامک از $addr")
         } catch (_: Exception) {}
     }

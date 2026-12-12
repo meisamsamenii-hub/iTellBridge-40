@@ -1037,6 +1037,11 @@ class CallLogProManager(
             actions = listOf(
                 SamsungActionSheet.Action("📞", "تماس") { onDial(item.number) },
                 SamsungActionSheet.Action("💬", "پیامک") { onSmsToNumber(item.number) },
+                SamsungActionSheet.Action("📋", "کپی شماره") {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("SamenPro", item.number))
+                    android.widget.Toast.makeText(context, "شماره کپی شد", android.widget.Toast.LENGTH_SHORT).show()
+                },
                 SamsungActionSheet.Action("📲", "سیم ۲") { onDialWithSim(item.number, 1) },
                 SamsungActionSheet.Action("👤", "مخاطب") { onSaveContact(item.number) },
                 SamsungActionSheet.Action("☑️", "انتخاب") { enterSelection(item) },

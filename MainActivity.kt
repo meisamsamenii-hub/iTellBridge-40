@@ -1606,6 +1606,11 @@ class MainActivity : AppCompatActivity() {
                     switchTab(3)
                     if (::smsUiManager.isInitialized) smsUiManager.openChatWith(c.phone)
                 },
+                SamsungActionSheet.Action("📋", "کپی شماره") {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("SamenPro", c.phone))
+                    Toast.makeText(this, "شماره کپی شد", Toast.LENGTH_SHORT).show()
+                },
                 SamsungActionSheet.Action("📲", "سیم ۲") { makeRemoteCallWithSim(c.phone, 1) },
                 SamsungActionSheet.Action("✏️", "ویرایش") { showEditContactDialog(c.name, c.phone) },
                 SamsungActionSheet.Action("☑️", "انتخاب") { showContactsBulkDelete(c) },
@@ -2275,6 +2280,9 @@ class MainActivity : AppCompatActivity() {
                 val otp = OtpCopyReceiver.extractOtp(body)
                 runOnUiThread {
                     if (::smsUiManager.isInitialized) smsUiManager.onNewIncomingSms(sender, body, ts)
+                    if (::smsUiManager.isInitialized && smsUiManager.isChatOpenWith(sender)) {
+                        clearUnreadCount(sender)
+                    }
                     if (!otp.isNullOrBlank()) {
                         OtpCopyReceiver.copyToClipboard(this, otp, showToast = true)
                         if (::dashboardPro.isInitialized) {
