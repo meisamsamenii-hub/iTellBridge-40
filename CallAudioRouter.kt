@@ -210,6 +210,12 @@ class CallAudioRouter(
                 } catch (_: Exception) {}
                 try { ensureTinyCapBinary() } catch (_: Exception) {}
                 try { ensureTinyPlayBinary() } catch (_: Exception) {}
+                // Samsung Exynos: HAL را از اتصال تماس آگاه کن تا مسیرهای صوتی تماس (VOICE_DOWNLINK و غیره) فعال شوند.
+                try {
+                    audioManager.mode = AudioManager.MODE_IN_CALL
+                    audioManager.setParameters("l_call_ril_state_connected=true")
+                } catch (_: Exception) {}
+                try { audioManager.setParameters("g_call_state=1") } catch (_: Exception) {}
                 // اول کنترل‌های میکسر را امتحان می‌کنیم (AudioTrack + USAGE_MEDIA).
                 // اگر هیچ کنترلی اعمال نشد، به ALSA PCM (tinyplay روی hw:0,2) برمی‌گردیم.
                 try { enableRootIncallInjection(true) } catch (_: Exception) {}
@@ -541,8 +547,12 @@ class CallAudioRouter(
         run("pm path", "pm path com.bridge.itell 2>&1")
         run("mixer_paths files", "find / -name 'mixer_paths*.xml' 2>/dev/null")
         run("mixer_paths voice", "grep -rl 'incall' /vendor/etc /system/etc 2>/dev/null")
+        run("mixer_paths content (incall lines)", "grep -rni 'incall' /system/etc/mixer_paths.xml /vendor/etc/mixer_paths*.xml 2>/dev/null | head -100")
+        run("mixer_paths all xml", "find / -name 'mixer_paths*.xml' 2>/dev/null")
         run("filtered tinymix", "(/data/local/tmp/tinymix 2>/dev/null || tinymix) | grep -iE 'voice|call|uplink|downlink|incall|multimedia|music|slim|aif|tx|rx|mixer'")
-        run("tinycap probe (1s)", "timeout 2 /data/local/tmp/tinycap -- -D 0 -d 2 -c 1 -r 16000 -b 16 -t 1 2>&1")
+        run("tinycap probe (1s) dev2", "timeout 2 /data/local/tmp/tinycap -- -D 0 -d 2 -c 1 -r 16000 -b 16 -t 1 2>&1")
+        run("tinycap probe (1s) dev0", "timeout 2 /data/local/tmp/tinycap /dev/stdout -D 0 -d 0 -c 1 -r 16000 -b 16 -p 320 -n 4 2>&1 | head -c 200")
+        run("tinycap probe (1s) dev3", "timeout 2 /data/local/tmp/tinycap /dev/stdout -D 0 -d 3 -c 1 -r 16000 -b 16 -p 320 -n 4 2>&1 | head -c 200")
         val s = sb.toString()
         lastHardwareProbe = s
         return s
@@ -1210,8 +1220,31 @@ class CallAudioRouter(
         var proc: Process? = null
         try {
             val tp = ensureTinyPlayBinary() ?: run { injectionStatus = "tinyplay باینری یافت نشد"; return }
-            proc = ProcessBuilder("su", "-c", "$tp - -D 0 -d 2 -c 1 -r $SAMPLE_RATE -b 16").start()
-            val out = proc.outputStream
+            // Exynos uplink injection: ring-gateway uses device 8 (RDMA8). J2 (3475) has devices 0-4.
+            // Try several devices; use the first whose tinyplay stays alive for 200ms.
+            val devicesToTry = listOf(8, 0, 1, 2, 3, 4, 5, 6, 7)
+            var chosenDev = -1
+            for (dev in devicesToTry) {
+                try {
+                    val p = ProcessBuilder("su", "-c", "$tp - -D 0 -d $dev -c 1 -r $SAMPLE_RATE -b 16").start()
+                    Thread.sleep(200)
+                    val alive = try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
+                    if (alive) {
+                        chosenDev = dev
+                        proc = p
+                        break
+                    } else {
+                        try { p.destroy() } catch (_: Exception) {}
+                    }
+                } catch (_: Exception) {}
+            }
+            if (proc == null) {
+                // fallback to original device 2
+                proc = ProcessBuilder("su", "-c", "$tp - -D 0 -d 2 -c 1 -r $SAMPLE_RATE -b 16").start()
+                chosenDev = 2
+            }
+            injectionStatus = "تزریق Uplink: ALSA PCM (device $chosenDev)"
+            val out = proc!!.outputStream
             // stderr reader for tinyplay
             thread(name = "SamenTinyPlayErr", isDaemon = true) {
                 try {

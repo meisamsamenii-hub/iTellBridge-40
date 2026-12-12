@@ -188,6 +188,11 @@ class DownlinkCapture(
             var activeCand: Cand? = null
             val candResults = StringBuilder()
 
+            // Probe ALL candidates and pick the one with the highest peak (not the first with any signal).
+            // On Exynos, VOICE_DOWNLINK may pass with noise (peak~11) and hide a better source.
+            var bestPeak = 0
+            var bestSrc: Source? = null
+            var bestCand: Cand? = null
             for (cand in candidates()) {
                 if (!running) break
                 state(if (attempt == 1) "در حال آزمون: ${cand.label}" else "تلاش مجدد: ${cand.label}")
@@ -211,12 +216,19 @@ class DownlinkCapture(
                     candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} diag=${src.failure ?: "OK"}")
                     if (src.alsaStderr.isNotBlank()) candResults.appendLine("  stderr: ${src.alsaStderr.take(500)}")
                 }
-                if (probeOk) {
-                    active = src
-                    activeCand = cand
-                    break
+                if (lastProbePeak > bestPeak) {
+                    bestPeak = lastProbePeak
+                    try { bestSrc?.close() } catch (_: Throwable) {}
+                    bestSrc = src
+                    bestCand = cand
+                } else {
+                    src.close()
                 }
-                src.close()
+            }
+            if (bestSrc != null) {
+                active = bestSrc
+                activeCand = bestCand
+                lastProbePeak = bestPeak
             }
             lastCandidateResults = candResults.toString()
 
@@ -747,6 +759,27 @@ object RootAudioHelper {
         val out = BufferedOutputStream(FileOutputStream(FileDescriptor.out), 8192)
         startParentWatchdog()
         try { System.err.println("SAMEN-DL BOOT uid=${android.os.Process.myUid()} cp=${System.getProperty("java.class.path")}") } catch (_: Throwable) {}
+        System.err.flush()
+
+        // Samsung Exynos: به HAL بگوییم تماس وصل است تا مسیر صوتی تماس (VOICE_DOWNLINK و غیره)
+        // فعال شود. بدون این پارامتر، AudioRecord باز می‌شود اما صفر برمی‌گرداند.
+        try {
+            val ctx = try {
+                Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null) as? android.content.Context
+            } catch (_: Throwable) { null }
+            if (ctx != null) {
+                val am = ctx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                am?.mode = android.media.AudioManager.MODE_IN_CALL
+                try { am?.setParameters("l_call_ril_state_connected=true") } catch (_: Throwable) {}
+                try { am?.setParameters("g_call_state=1") } catch (_: Throwable) {}
+                System.err.println("SAMEN-DL AUDIOMODE set (ctx available)")
+            } else {
+                System.err.println("SAMEN-DL AUDIOMODE no ctx (will rely on main app)")
+            }
+        } catch (t: Throwable) {
+            System.err.println("SAMEN-DL AUDIOMODE err: ${t.javaClass.simpleName}: ${t.message}")
+        }
         System.err.flush()
 
         var rec: AudioRecord? = null
