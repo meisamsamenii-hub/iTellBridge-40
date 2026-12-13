@@ -196,7 +196,7 @@ class ClientBridgeService : Service() {
                 return@setReconnectAttempter
             }
             thread(name = "SamenReconnect") {
-                onLog?.invoke("تلاش اتصال مجدد (IP=${targetHostIp.ifBlank { "—" }})")
+                onLog?.invoke("تلاش اتصال مجدد (IP=${targetHostIp.ifBlank { "—" }}) • ${localNetSummary()}")
                 val ipOk = targetHostIp.isNotBlank() && try { connectOnce(targetHostIp) } catch (_: Exception) { false }
                 if (!ipOk) {
                     if (targetBtMac.isNotBlank() && !CallNetworkGuard.callActive) {
@@ -511,6 +511,37 @@ class ClientBridgeService : Service() {
         }
     }
 
+    /**
+     * خلاصهٔ شبکهٔ این گوشی برای عیب‌یابی اتصال: IP خودش، نام شبکه و گیت‌وی.
+     * اگر IP و گیت‌وی خالی باشند، گوشی به هات‌اسپات گوشی اول وصل نیست.
+     */
+    private fun localNetSummary(): String {
+        val ownIp = try {
+            var found = ""
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements() && found.isBlank()) {
+                val intf = interfaces.nextElement()
+                if (!intf.isUp || intf.isLoopback) continue
+                val addrs = intf.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val a = addrs.nextElement()
+                    val ip = a.hostAddress ?: ""
+                    if (a is java.net.Inet4Address && (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172."))) {
+                        found = ip
+                        break
+                    }
+                }
+            }
+            found
+        } catch (_: Exception) { "" }
+        val ssid = try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            wm.connectionInfo?.ssid?.trim('"') ?: ""
+        } catch (_: Exception) { "" }
+        return "این گوشی: ${ownIp.ifBlank { "بدون وای‌فای" }} • شبکه: ${ssid.ifBlank { "—" }} • گیت‌وی: ${getWifiGatewayIp()}"
+    }
+
     private fun openBoundWifiSocket(ip: String, port: Int, timeoutMs: Int): Socket {
         // اولویت با شبکهٔ محلی واقعی (بدون VPN). findWifiNetwork در حضور VPN
         // ممکن است شبکهٔ درست را برنگرداند، بنابراین LocalNetworkGuard استفاده می‌شود.
@@ -659,7 +690,8 @@ class ClientBridgeService : Service() {
                 }
             }
         } catch (e: Exception) {
-            onLog?.invoke("تلاش مجدد برای اتصال به $hostIp...")
+            // نوع خطا مهم است: timeout یعنی گوشی روی همان شبکه نیست، refused یعنی میزبان گوش نمی‌دهد.
+            onLog?.invoke("اتصال به $hostIp ناموفق: ${e.javaClass.simpleName}${e.message?.let { ": $it" } ?: ""}")
         } finally {
             connecting = false
             val wasConnected = isConnected
