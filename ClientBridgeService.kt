@@ -58,6 +58,7 @@ class ClientBridgeService : Service() {
     private var lastForwardedOutKey: String = ""
     private var lastForwardedOutTime: Long = 0L
     @Volatile private var loopRunning = false
+    @Volatile private var decryptFailCount = 0
     @Volatile private var connecting = false
     @Volatile private var preferIpSwitch = false
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
@@ -466,11 +467,22 @@ class ClientBridgeService : Service() {
                 try {
                     val plain = CryptoHelper.decrypt(line, aesKey)
                     val json = JSONObject(plain)
+                    decryptFailCount = 0
                     ConnectionManager.onPongReceived()
                     handleBackgroundEvent(json)
                     onEventReceived?.invoke(json)
                 } catch (e: Exception) {
-                    onLog?.invoke("handle error: ${e.javaClass.simpleName}: ${e.message}")
+                    decryptFailCount++
+                    onLog?.invoke(
+                        "handle error: ${e.javaClass.simpleName} • طول=${line.length}" +
+                            " • شروع=${line.take(10)} • کلید ما=${CryptoHelper.keyId(aesKey)}"
+                    )
+                    if (decryptFailCount == 3) {
+                        onLog?.invoke(
+                            "پیام‌های گوشی اول رمزگشایی نمی‌شود → کلید رمز یا نسخهٔ دو برنامه یکی نیست. " +
+                                "هر دو گوشی باید همین نسخه را داشته باشند."
+                        )
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -655,7 +667,7 @@ class ClientBridgeService : Service() {
 
             updateForegroundNotification("متصل روی وای‌فای/هات‌اسپات ($hostIp)")
             onStateChanged?.invoke(true, "وای‌فای ($hostIp)")
-            onLog?.invoke("سرویس پایدار به $hostIp متصل شد")
+            onLog?.invoke("سرویس پایدار به $hostIp متصل شد • شناسهٔ کلید ما: ${CryptoHelper.keyId(aesKey)}")
             bgDiscovery.stopClientDiscovery()
 
             sendEncryptedInternal(JSONObject().put("type", "CMD_PING").toString())
@@ -682,11 +694,22 @@ class ClientBridgeService : Service() {
                 try {
                     val plain = CryptoHelper.decrypt(line, aesKey)
                     val json = JSONObject(plain)
+                    decryptFailCount = 0
                     ConnectionManager.onPongReceived()
                     handleBackgroundEvent(json)
                     onEventReceived?.invoke(json)
                 } catch (e: Exception) {
-                    onLog?.invoke("handle error: ${e.javaClass.simpleName}: ${e.message}")
+                    decryptFailCount++
+                    onLog?.invoke(
+                        "handle error: ${e.javaClass.simpleName} • طول=${line.length}" +
+                            " • شروع=${line.take(10)} • کلید ما=${CryptoHelper.keyId(aesKey)}"
+                    )
+                    if (decryptFailCount == 3) {
+                        onLog?.invoke(
+                            "پیام‌های گوشی اول رمزگشایی نمی‌شود → کلید رمز یا نسخهٔ دو برنامه یکی نیست. " +
+                                "هر دو گوشی باید همین نسخه را داشته باشند."
+                        )
+                    }
                 }
             }
         } catch (e: Exception) {

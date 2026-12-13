@@ -300,7 +300,7 @@ class HostBridgeService : Service() {
             offlineServer = LocalOfflineServer(
                 port = 8888,
                 onClientConnected = { clientIp ->
-                    onHostLog?.invoke("گوشی دوم متصل شد: $clientIp")
+                    onHostLog?.invoke("گوشی دوم متصل شد: $clientIp • شناسهٔ کلید: ${CryptoHelper.keyId(aesKey)}")
                     sendHostStatus()
                 },
                 onPacketReceived = { encrypted, clientIp ->
@@ -668,6 +668,11 @@ class HostBridgeService : Service() {
                 "CMD_PING" -> sendHostStatus()
             }
         } catch (e: Exception) {
+            // اگر رمزگشایی شکست بخورد، رمز کلید دو گوشی یکی نیست یا بسته خراب رسیده است.
+            onHostLog?.invoke(
+                "خطا در دستور از $clientIp: ${e.javaClass.simpleName}" +
+                    " • طول بسته=${encryptedPayload.length} • شناسهٔ کلید=${CryptoHelper.keyId(aesKey)}"
+            )
             sendFeedback("خطا در اجرای دستور: ${e.message}")
         }
     }
