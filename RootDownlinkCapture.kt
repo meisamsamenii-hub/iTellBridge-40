@@ -65,7 +65,7 @@ class DownlinkCapture(
         const val RATE = 16000
         const val FRAME_BYTES = 640 // 20ms @ 16kHz 16-bit mono
 
-        private const val PROBE_MS = 3200L
+        private const val PROBE_MS = 1200L
         private const val HELPER_READY_MS = 4500L
 
         @Volatile private var rootChecked = false
@@ -134,6 +134,18 @@ class DownlinkCapture(
     @Volatile private var running = false
     @Volatile var lastHelperDiagnostic: String = ""
     @Volatile var lastProbePeak: Int = 0
+    @Volatile var lastProbeRms: Int = 0
+
+    /**
+     * فایل توقف برای پروسهٔ Root.
+     *
+     * چرا لازم است: وقتی تماس تمام می‌شود، بستن لولهٔ su همیشه فرزند را نمی‌کشد.
+     * helper رهاشده به ضبط ادامه می‌دهد، دستگاه صوتی را اشغال نگه می‌دارد و همین
+     * باعث بسته‌شدن/ناپایداری برنامه پس از پایان تماس می‌شود. اکنون برنامه پیش از
+     * بستن، این فایل را می‌سازد و helper در نگهبان خودش آن را می‌بیند و خارج می‌شود.
+     * مسیر داخل پوشهٔ خود برنامه است، پس خود برنامه بدون Root می‌تواند بنویسد.
+     */
+    private val stopFile = File(context.filesDir, ".dl_stop")
     @Volatile var lastCandidateResults: String = ""
     @Volatile var lastFullCommand: String = ""
     @Volatile private var currentSource: Source? = null
@@ -149,6 +161,7 @@ class DownlinkCapture(
         if (running) return
         peakWindowIdx = 0
         peakWindowFilled = 0
+        try { if (stopFile.exists()) stopFile.delete() } catch (_: Throwable) {}
         running = true
         worker = thread(name = "SamenDownlinkCap", priority = Thread.MAX_PRIORITY) {
             try {
@@ -172,6 +185,8 @@ class DownlinkCapture(
 
     fun release() {
         running = false
+        // اول علامت توقف را می‌گذاریم تا helper حتماً خارج شود، بعد لوله را می‌بندیم.
+        try { stopFile.createNewFile() } catch (_: Throwable) {}
         try { worker?.interrupt() } catch (_: Throwable) {}
         val src = currentSource
         currentSource = null
@@ -221,6 +236,9 @@ class DownlinkCapture(
             for (cand in candidates()) {
                 if (!running) break
                 state(if (attempt == 1) "در حال آزمون: ${cand.label}" else "تلاش مجدد: ${cand.label}")
+                // هر منبع جدا سنجیده می‌شود؛ مقدار اندازه‌گیری منبع قبلی پاک می‌شود.
+                lastProbePeak = 0
+                lastProbeRms = 0
                 val src = openCandidate(cand)
                 if (src == null) {
                     candResults.appendLine("[${cand.label}] open=FAIL diag=${lastHelperDiagnostic.take(200)}")
@@ -231,18 +249,21 @@ class DownlinkCapture(
                     lastFullCommand = src.fullCommand
                     val base = (src.failure ?: if (probeOk) "READY, سیگنال دارد" else "READY ولی سکوت (peak=${lastProbePeak})")
                     lastHelperDiagnostic = if (src.fullStderr.isNotBlank()) "$base\n--- stderr ---\n${src.fullStderr}" else base
-                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} diag=${src.failure ?: "OK"}")
+                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} rms=${lastProbeRms} diag=${src.failure ?: "OK"}")
                     if (src.fullStderr.isNotBlank()) candResults.appendLine("  stderr: ${src.fullStderr.take(500)}")
                     if (src.fullCommand.isNotBlank()) candResults.appendLine("  cmd: ${src.fullCommand}")
                 }
                 if (src is AlsaSource) {
                     val base = (src.failure ?: if (probeOk) "ALSA READY, سیگنال دارد" else "ALSA READY ولی سکوت (peak=${lastProbePeak})")
                     lastHelperDiagnostic = if (src.alsaStderr.isNotBlank()) "$base\n--- stderr ---\n${src.alsaStderr}" else base
-                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} diag=${src.failure ?: "OK"}")
+                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} rms=${lastProbeRms} diag=${src.failure ?: "OK"}")
                     if (src.alsaStderr.isNotBlank()) candResults.appendLine("  stderr: ${src.alsaStderr.take(500)}")
                 }
-                // فقط اگر سیگنال واقعی (نه نویز کف ~11) داشته باشد کاندید می‌شود.
-                val realSignal = lastProbePeak >= 100
+                if (src is LocalSource) {
+                    candResults.appendLine("[${cand.label}] open=OK probe=${probeOk} peak=${lastProbePeak} rms=${lastProbeRms}")
+                }
+                // فقط سیگنال واقعی (پیک و RMS هر دو بالای آستانه) کاندید می‌شود.
+                val realSignal = probeOk
                 if (realSignal && lastProbePeak > bestPeak) {
                     bestPeak = lastProbePeak
                     try { bestSrc?.close() } catch (_: Throwable) {}
@@ -333,18 +354,36 @@ class DownlinkCapture(
         return src
     }
 
-    /** آیا این منبع در بازه آزمون هرگز سیگنال غیرصفر داد؟ */
+    /**
+     * آیا این منبع سیگنال واقعی می‌دهد؟
+     *
+     * نکتهٔ مهم (باگ نسخهٔ قبل): معیار «یک نمونهٔ غیرصفر» بود و مقدار peak هم پیش از
+     * هر منبع صفر نمی‌شد. نتیجه: گزارش «probe=true peak=166» صادر می‌شد در حالی که
+     * جریان واقعی همان منبع تماماً صفر بود (silenceRatio=1.00 و peakStdDev=0.0).
+     * حالا هر منبع جدا سنجیده می‌شود و معیار، انرژی کل بازه (RMS) است نه یک نمونه.
+     */
     private fun probe(src: Source): Boolean {
         val buf = ByteArray(FRAME_BYTES)
         val deadline = SystemClock.elapsedRealtime() + PROBE_MS
+        var peak = 0
+        var sumSq = 0.0
+        var samples = 0L
         while (running && SystemClock.elapsedRealtime() < deadline) {
             val n = src.read(buf)
-            if (n <= 0) return false
-            val p = peakOf(buf, n)
-            if (p > lastProbePeak) lastProbePeak = p
-            if (p > 0) return true
+            if (n <= 0) break
+            var i = 0
+            while (i + 1 < n) {
+                val s = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xFF)).toShort().toInt()
+                val a = abs(s)
+                if (a > peak) peak = a
+                sumSq += s.toDouble() * s
+                samples++
+                i += 2
+            }
         }
-        return false
+        lastProbePeak = peak
+        lastProbeRms = if (samples > 0) sqrt(sumSq / samples).toInt() else 0
+        return peak >= 100 && lastProbeRms >= 40
     }
 
     private fun stream(src: Source) {
@@ -459,7 +498,7 @@ class DownlinkCapture(
                     pc.waitFor(); r == "OK"
                 } catch (_: Throwable) { false }
                 if (exists) launchers += Launcher(bin, bin) { execPrefix ->
-                    "${execPrefix}$bin -Djava.class.path='$safeApk' /system/bin com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
+                    "${execPrefix}$bin -Djava.class.path='$safeApk' /system/bin com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES '${stopFile.absolutePath}'"
                 }
             }
             // dalvikvm (در برخی دستگاه‌های قدیمی)
@@ -469,7 +508,7 @@ class DownlinkCapture(
                 pc.waitFor(); r == "OK"
             } catch (_: Throwable) { false }
             if (dvExists) launchers += Launcher("dalvikvm", "dalvikvm") { execPrefix ->
-                "${execPrefix}dalvikvm -cp '$safeApk' com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES"
+                                    "${execPrefix}dalvikvm -cp '$safeApk' com.bridge.itell.RootAudioHelper $source $RATE $FRAME_BYTES '${stopFile.absolutePath}'"
             }
 
             for (launcher in launchers) {
@@ -814,9 +853,10 @@ object RootAudioHelper {
         val source = args.getOrNull(0)?.toIntOrNull() ?: 3
         val rate = args.getOrNull(1)?.toIntOrNull() ?: DownlinkCapture.RATE
         val frame = (args.getOrNull(2)?.toIntOrNull() ?: DownlinkCapture.FRAME_BYTES).coerceIn(320, 8192)
+        val stopPath = args.getOrNull(3)
 
         val out = BufferedOutputStream(FileOutputStream(FileDescriptor.out), 8192)
-        startParentWatchdog()
+        startParentWatchdog(stopPath)
         try { System.err.println("SAMEN-DL BOOT uid=${android.os.Process.myUid()} cp=${System.getProperty("java.class.path")}") } catch (_: Throwable) {}
         System.err.flush()
 
@@ -893,11 +933,17 @@ object RootAudioHelper {
      * اگر برنامه اصلی بسته شود، ppid این پروسه ۱ می‌شود؛ آن‌وقت خودش خارج می‌شود
      * تا ضبط در پس‌زمینه رها نشود.
      */
-    private fun startParentWatchdog() {
+    private fun startParentWatchdog(stopPath: String?) {
         val t = Thread {
             while (true) {
                 try {
                     Thread.sleep(1000)
+                    // فایل توقف: برنامهٔ اصلی هنگام پایان تماس آن را می‌سازد.
+                    if (stopPath != null && stopPath.isNotBlank() && File(stopPath).exists()) {
+                        System.err.println("SAMEN-DL STOP_FILE")
+                        try { File(stopPath).delete() } catch (_: Throwable) {}
+                        Runtime.getRuntime().halt(0)
+                    }
                     val stat = File("/proc/self/stat").readText()
                     val close = stat.lastIndexOf(')')
                     if (close > 0) {

@@ -136,6 +136,18 @@ object AudioDiagnosticsUi {
             }.start()
         })
 
+        buttonRow.addView(chip(ctx, "تست کامل Root", SamenGlass.ACCENT_SOFT) {
+            buffer.setLength(0)
+            append("در حال اجرای تست کامل Root — گزارش در فایل نوشته می‌شود (تا ۶۰ ثانیه)…")
+            Thread {
+                try {
+                    runRootSelfTest(ctx, ::append)
+                } catch (t: Throwable) {
+                    append("!! خطا در تست Root: ${t.javaClass.simpleName}: ${t.message}")
+                }
+            }.start()
+        })
+
         buttonRow.addView(chip(ctx, "تست Downlink", SamenGlass.ACCENT_SOFT) {
             append("در حال آزمون ضبط Downlink (۸ ثانیه) — این تست فقط می‌خواند و چیزی را تغییر نمی‌دهد...")
             Thread {
@@ -322,8 +334,72 @@ object AudioDiagnosticsUi {
         out(runSu("getenforce 2>&1", 4000).trim())
     }
 
-    private fun runSu(cmd: String, timeoutMs: Long): String {
-        var proc: Process? = null
+    /**
+     * تست کامل Root — نتیجه در فایل روی خود گوشی نوشته می‌شود (نه فقط روی لوله).
+     *
+     * چرا فایل: در تست‌های قبلی خروجی helper روی لولهٔ su گم می‌شد و «exit code 0
+     * بدون خروجی» گزارش شد. آن گزارش قابل اعتماد نبود. با نوشتن در فایل، اگر ابزاری
+     * اجرا نشود یا timeout بخورد خودش در همان فایل ثبت می‌شود.
+     */
+    private fun runRootSelfTest(ctx: Context, out: (String) -> Unit) {
+        val d = "$"
+        val script = """
+T=/data/local/tmp/samen_selftest.txt
+: > $d T
+echo "=== platform ===" >> $d T
+getprop ro.product.model >> $d T 2>&1
+getprop ro.build.version.release >> $d T 2>&1
+uname -a >> $d T 2>&1
+id >> $d T 2>&1
+getenforce >> $d T 2>&1
+echo "=== asound cards ===" >> $d T
+cat /proc/asound/cards >> $d T 2>&1
+echo "=== asound pcm ===" >> $d T
+cat /proc/asound/pcm >> $d T 2>&1
+echo "=== asound devices ===" >> $d T
+cat /proc/asound/devices >> $d T 2>&1
+echo "=== dev snd ===" >> $d T
+ls -l /dev/snd >> $d T 2>&1
+echo "=== tinymix ===" >> $d T
+(/data/local/tmp/tinymix 2>&1 || tinymix 2>&1) | head -400 >> $d T
+echo "=== tools ===" >> $d T
+for b in tinymix tinycap tinyplay tinypcminfo timeout od dd head; do echo -n "$d b=" >> $d T; command -v $d b >> $d T 2>&1 || echo "(none)" >> $d T; done
+echo "=== audio flinger ===" >> $d T
+dumpsys media.audio_flinger 2>&1 | head -50 >> $d T
+echo "=== capture probe ===" >> $d T
+for dev in 0 1 2 3 4 5 8; do
+  F=/data/local/tmp/cap$d dev.pcm
+  rm -f $d F
+  timeout 2 /data/local/tmp/tinycap $d F -D 0 -d $d dev -c 1 -r 16000 -b 16 >> $d T 2>&1
+  if [ -f $d F ]; then
+    echo "dev$d dev size=$d (wc -c < $d F)" >> $d T
+    od -An -v -td2 $d F 2>/dev/null | head -3 >> $d T
+  else
+    echo "dev$d dev no-file" >> $d T
+  fi
+done
+echo "=== playback probe ===" >> $d T
+for dev in 0 1 2 3 4 5 8; do
+  dd if=/dev/zero bs=320 count=10 2>/dev/null | timeout 2 /data/local/tmp/tinyplay - -D 0 -d $d dev -c 1 -r 16000 -b 16 >> $d T 2>&1
+  echo "dev$d dev exit=$d ?" >> $d T
+done
+echo "=== end ===" >> $d T
+cat $d T
+"""
+        val text = runSu(script, 60000)
+        out(text.take(12000))
+        try {
+            val f = java.io.File(ctx.getExternalFilesDir(null), "SamenSelfTest.txt")
+            f.writeText(text)
+            out("")
+            out("گزارش کامل در این فایل ذخیره شد: ${f.absolutePath}")
+            out("این فایل را برای بررسی بفرستید.")
+        } catch (t: Throwable) {
+            out("ذخیره در فایل ناموفق: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun runSu(cmd: String, timeoutMs: Long): String {        var proc: Process? = null
         return try {
             val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
             proc = p
@@ -406,6 +482,7 @@ object AudioDiagnosticsUi {
                 else "نتیجه: مسیر واقعی تماس به دست نیامد؛ جریان فعلی جایگزین است ❌"
             )
             out(if (bestPeak > 0) "سیگنال دیده شد (peak=$bestPeak)" else "همه نمونه‌ها صفر بودند")
+            out("اندازه‌گیری نهایی هر منبع: peak=${cap.lastProbePeak} rms=${cap.lastProbeRms}")
             out(String.format(java.util.Locale.US, "指標: silenceRatio=%.2f peakStdDev=%.1f clippingRatio=%.3f (آخرین فریم)", cap.lastSilenceRatio, cap.lastPeakStdDev, cap.lastClippingRatio))
             val verdict = when {
                 cap.isRealDownlink && cap.lastPeakStdDev > 200 && cap.lastSilenceRatio < 0.9 -> "احتمال بالا: صدای واقعی مخاطب (پیک متغیر، نه نویز ثابت)"

@@ -126,6 +126,9 @@ class CallAudioRouter(
     /** تشخیص: بسته‌های صوتی دریافت‌شده روی J2 از S26 (میکروفون طرف مقابل). */
     @Volatile var uplinkRxPacketsFromPeer: Long = 0L
         private set
+    /** تشخیص: دستگاهی که برای تزریق Uplink انتخاب شد. */
+    @Volatile var uplinkAlsaDevice: Int = -1
+        private set
     /** تشخیص: فریم‌های نوشته‌شده در AudioTrack روی J2 (مسیر Uplink). */
     @Volatile var uplinkPlayoutFramesWritten: Long = 0L
         private set
@@ -226,7 +229,7 @@ class CallAudioRouter(
                 if (audioPathMode == "acoustic") {
                     hostUplinkAlsaMode = false
                     hostUplinkMediaMode = false
-                    injectionStatus = "حالت آکوستیک: تزریق Uplink غیرفعال (اسپیکر→میکروفون)"
+                    injectionStatus = "حالت آکوستیک: صدای S26 از بلندگوی J2 پخش می‌شود و میکروفون تماس آن را می‌شنود"
                 } else {
                 // اول کنترل‌های میکسر را امتحان می‌کنیم (AudioTrack + USAGE_MEDIA).
                 // اگر هیچ کنترلی اعمال نشد، به ALSA PCM (tinyplay روی hw:0,2) برمی‌گردیم.
@@ -1248,49 +1251,92 @@ class CallAudioRouter(
         var proc: Process? = null
         try {
             val tp = ensureTinyPlayBinary() ?: run { injectionStatus = "tinyplay باینری یافت نشد"; return }
-            // Exynos uplink injection: ring-gateway uses device 8 (RDMA8). J2 (3475) has devices 0-4.
-            // Try several devices; use the first whose tinyplay stays alive for 200ms.
-            val devicesToTry = listOf(8, 0, 1, 2, 3, 4, 5, 6, 7)
+            // مسیر Uplink: ترتیب دستگاه‌ها از /proc/asound/pcm خوانده می‌شود تا
+            // دستگاه «تماس/Voice» قبل از دستگاه‌های dummy/bluetooth امتحان شود.
+            // در نسخهٔ قبل ترتیب ثابت (8,0,1,2…) بود و روی J2 اولین دستگاهی که
+            // زنده می‌ماند یک دستگاه بی‌مصرف بود؛ صدا هرگز به مودم نمی‌رسید.
+            // اکنون فقط باز ماندن پروسه معیار نیست: باید داده را بپذیرد و خطا ندهد.
             val triedResults = ArrayList<String>()
             var chosenDev = -1
-            for (dev in devicesToTry) {
-                try {
-                    val p = ProcessBuilder("su", "-c", "$tp - -D 0 -d $dev -c 1 -r $SAMPLE_RATE -b 16").start()
-                    Thread.sleep(200)
-                    val alive = try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
-                    if (alive) {
-                        chosenDev = dev
-                        proc = p
-                        triedResults.add("dev$dev=ALIVE")
-                        break
-                    } else {
-                        triedResults.add("dev$dev=EXITED")
+            var chosenRate = SAMPLE_RATE
+            var writeError = false
+            outer@ for (dev in rankedPcmPlaybackDevices()) {
+                for (rate in listOf(SAMPLE_RATE, 8000)) {
+                    var p: Process? = null
+                    try {
+                        val cmd = "$tp - -D 0 -d $dev -c 1 -r $rate -b 16"
+                        p = ProcessBuilder("su", "-c", cmd).start()
+                        writeError = false
+                        val captured = p
+                        thread(name = "SamenAlsaProbeErr", isDaemon = true) {
+                            try {
+                                val reader = java.io.BufferedReader(java.io.InputStreamReader(captured.errorStream))
+                                var line = reader.readLine()
+                                while (line != null) {
+                                    if (line.contains("error", true) || line.contains("fail", true) ||
+                                        line.contains("Unable", true) || line.contains("busy", true)) {
+                                        writeError = true
+                                        android.util.Log.w("SamenAudio", "era tinyplay dev$dev: $line")
+                                    }
+                                    line = reader.readLine()
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        val probeBuf = ByteArray(FRAME_BYTES * 5)
+                        var writeOk = true
+                        try {
+                            p.outputStream.write(probeBuf)
+                            p.outputStream.flush()
+                        } catch (_: Exception) { writeOk = false }
+                        Thread.sleep(250)
+                        val alive = try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
+                        if (alive && writeOk && !writeError) {
+                            chosenDev = dev
+                            chosenRate = rate
+                            proc = p
+                            triedResults.add("dev$dev@$rate=USABLE")
+                            break@outer
+                        }
+                        triedResults.add(
+                            "dev$dev@$rate=" + when {
+                                !alive -> "EXITED"
+                                !writeOk -> "WRITE_FAIL"
+                                else -> "BUSY"
+                            }
+                        )
                         try { p.destroy() } catch (_: Exception) {}
+                    } catch (e: Exception) {
+                        triedResults.add("dev$dev@$rate=ERR:${e.javaClass.simpleName}")
+                        try { p?.destroy() } catch (_: Exception) {}
                     }
-                } catch (e: Exception) {
-                    triedResults.add("dev$dev=ERR:${e.javaClass.simpleName}")
                 }
             }
-            if (proc == null) {
-                injectionStatus = "شکست Uplink: هیچ دستگاه ALSA زنده نماند. tried=${triedResults.joinToString(",")}"
+            if (proc == null || chosenDev < 0) {
+                injectionStatus = "شکست Uplink (ALSA): هیچ دستگاه PCM تزریق را نپذیرفت. tried=${triedResults.joinToString(",")}"
                 android.util.Log.w("SamenAudio", injectionStatus)
                 return
             }
-            injectionStatus = "تزریق Uplink: ALSA PCM (device $chosenDev) [tried=${triedResults.joinToString(",")}]"
+            uplinkAlsaDevice = chosenDev
+            injectionStatus = "تزریق Uplink: ALSA PCM (device $chosenDev @ ${chosenRate}Hz) [tried=${triedResults.joinToString(",")}]"
             val out = proc!!.outputStream
-            // stderr reader for tinyplay
-            thread(name = "SamenTinyPlayErr", isDaemon = true) {
-                try {
-                    val reader = java.io.BufferedReader(java.io.InputStreamReader(proc.errorStream))
-                    var line = reader.readLine()
-                    while (line != null) {
-                        android.util.Log.w("SamenAudio", "tinyplay stderr: $line")
-                        line = reader.readLine()
+            // نگهبان گرفتگی: اگر نوشتن روی دستگاه قفل شود (نه خطا بدهد)، پروسه را
+            // می‌بندیم تا نخ اصلی در write گیر نکند. این حالت روی J2 دیده شد:
+            // uplinkPlayoutFramesWritten فقط ۱۰ مانده بود در حالی که ۲۴۲۸ بسته رسیده بود.
+            val lastWriteAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+            var stalled = false
+            thread(name = "SamenAlsaStallWatch", isDaemon = true) {
+                while (isStreaming) {
+                    try { Thread.sleep(500) } catch (_: Exception) { break }
+                    if (System.currentTimeMillis() - lastWriteAt.get() > 2500L) {
+                        stalled = true
+                        injectionStatus = "تزریق Uplink متوقف شد: دستگاه ALSA داده را مصرف نمی‌کند (device $chosenDev)"
+                        try { proc?.destroy() } catch (_: Exception) {}
+                        break
                     }
-                } catch (_: Exception) {}
+                }
             }
             uplinkPlayoutStarted = true
-            val silence = ByteArray(FRAME_BYTES)
+            val silence = ByteArray(if (chosenRate == SAMPLE_RATE) FRAME_BYTES else FRAME_BYTES / 2)
             var lastFrame: ByteArray? = null
             var plcCount = 0
             var primed = false
@@ -1307,8 +1353,12 @@ class CallAudioRouter(
                 playoutLatencyMs = (playbackQueue.size + 4) * 20
                 val frame = playbackQueue.poll(24, java.util.concurrent.TimeUnit.MILLISECONDS)
                 if (frame != null) {
+                    // اگر دستگاه فقط ۸ کیلوهرتز قبول کند، نرخ را نصف می‌کنیم؛
+                    // فرستادن 16k به دستگاه 8k صدای تند و ناخوانا می‌دهد.
+                    val payload = if (chosenRate == SAMPLE_RATE) frame else downsample2(frame)
                     try {
-                        out.write(frame); out.flush()
+                        out.write(payload); out.flush()
+                        lastWriteAt.set(System.currentTimeMillis())
                         consecutiveErrors = 0
                     } catch (e: Exception) {
                         consecutiveErrors++
@@ -1345,6 +1395,54 @@ class CallAudioRouter(
             try { proc?.outputStream?.close() } catch (_: Exception) {}
             try { proc?.destroy() } catch (_: Exception) {}
         }
+    }
+
+    /** تبدیل فریم 16 کیلوهرتز به ۸ کیلوهرتز (میانگین هر دو نمونه). */
+    private fun downsample2(frame: ByteArray): ByteArray {
+        val n = frame.size / 4
+        val outBuf = ByteArray(n * 2)
+        var i = 0
+        var o = 0
+        while (i + 3 < frame.size && o + 1 < outBuf.size) {
+            val a = ((frame[i + 1].toInt() shl 8) or (frame[i].toInt() and 0xFF)).toShort().toInt()
+            val b = ((frame[i + 3].toInt() shl 8) or (frame[i + 2].toInt() and 0xFF)).toShort().toInt()
+            val s = (a + b) / 2
+            outBuf[o] = (s and 0xFF).toByte()
+            outBuf[o + 1] = ((s shr 8) and 0xFF).toByte()
+            i += 4
+            o += 2
+        }
+        return outBuf
+    }
+
+    /**
+     * دستگاه‌های PCM از /proc/asound/pcm، مرتب‌شده بر اساس احتمال مسیر تماس.
+     * نام دستگاه واقعیت را می‌گوید: dummy/bluetooth مصرف نمی‌شوند؛ voice/call/modem اول.
+     */
+    private fun rankedPcmPlaybackDevices(): List<Int> {
+        val ranked = ArrayList<Pair<Int, Int>>()
+        try {
+            val txt = try {
+                java.io.File("/proc/asound/pcm").readText()
+            } catch (_: Throwable) {
+                suExec("cat /proc/asound/pcm")
+            }
+            for (line in txt.lineSequence()) {
+                val m = Regex("^(\\d+)-(\\d+):\\s*(.*)$").find(line.trim()) ?: continue
+                val dev = m.groupValues[2].toIntOrNull() ?: continue
+                val rest = m.groupValues[3].lowercase()
+                if (!rest.contains("playback")) continue
+                val score = when {
+                    rest.contains("dummy") || rest.contains("bluetooth") || rest.contains(" bt") -> 90
+                    rest.contains("voice") || rest.contains("call") || rest.contains("modem") -> 0
+                    rest.contains("aif2") -> 5
+                    else -> 20
+                }
+                ranked += dev to score
+            }
+        } catch (_: Throwable) {}
+        val explicit = ranked.sortedBy { it.second }.map { it.first }
+        return (explicit + listOf(8, 0, 1, 2, 3, 4, 5, 6, 7)).distinct()
     }
 
     private fun playoutLoop() {
