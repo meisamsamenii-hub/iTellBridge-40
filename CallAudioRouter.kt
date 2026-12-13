@@ -232,7 +232,8 @@ class CallAudioRouter(
                     injectionStatus = "حالت آکوستیک: صدای S26 از بلندگوی J2 پخش می‌شود و میکروفون تماس آن را می‌شنود"
                 } else {
                 // اول کنترل‌های میکسر را امتحان می‌کنیم (AudioTrack + USAGE_MEDIA).
-                // اگر هیچ کنترلی اعمال نشد، به ALSA PCM (tinyplay روی hw:0,2) برمی‌گردیم.
+                // اگر هیچ کنترلی اعمال نشد، از ALSA PCM استفاده می‌کنیم؛ کارت/دستگاه از
+                // /proc/asound/pcm خوانده می‌شود، نه از شمارهٔ ثابت.
                 try { enableRootIncallInjection(true) } catch (_: Exception) {}
                 if (rootAudioInjected) {
                     hostUplinkAlsaMode = false
@@ -242,7 +243,7 @@ class CallAudioRouter(
                 } else {
                     hostUplinkAlsaMode = true
                     hostUplinkMediaMode = false
-                    injectionStatus = "تزریق Uplink: ALSA PCM تماس (hw:0,2)"
+                    injectionStatus = "تزریق Uplink: ALSA PCM (دستگاه از /proc/asound/pcm انتخاب می‌شود)"
                 }
                 }
             } else {
@@ -1257,14 +1258,15 @@ class CallAudioRouter(
             // زنده می‌ماند یک دستگاه بی‌مصرف بود؛ صدا هرگز به مودم نمی‌رسید.
             // اکنون فقط باز ماندن پروسه معیار نیست: باید داده را بپذیرد و خطا ندهد.
             val triedResults = ArrayList<String>()
+            var chosenCard = 0
             var chosenDev = -1
             var chosenRate = SAMPLE_RATE
             var writeError = false
-            outer@ for (dev in rankedPcmPlaybackDevices()) {
+            outer@ for ((card, dev) in rankedPcmPlaybackDevices()) {
                 for (rate in listOf(SAMPLE_RATE, 8000)) {
                     var p: Process? = null
                     try {
-                        val cmd = "$tp - -D 0 -d $dev -c 1 -r $rate -b 16"
+                        val cmd = "$tp - -D $card -d $dev -c 1 -r $rate -b 16"
                         p = ProcessBuilder("su", "-c", cmd).start()
                         writeError = false
                         val captured = p
@@ -1291,14 +1293,15 @@ class CallAudioRouter(
                         Thread.sleep(250)
                         val alive = try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true }
                         if (alive && writeOk && !writeError) {
+                            chosenCard = card
                             chosenDev = dev
                             chosenRate = rate
                             proc = p
-                            triedResults.add("dev$dev@$rate=USABLE")
+                            triedResults.add("hw:$card,$dev@$rate=USABLE")
                             break@outer
                         }
                         triedResults.add(
-                            "dev$dev@$rate=" + when {
+                            "hw:$card,$dev@$rate=" + when {
                                 !alive -> "EXITED"
                                 !writeOk -> "WRITE_FAIL"
                                 else -> "BUSY"
@@ -1317,7 +1320,7 @@ class CallAudioRouter(
                 return
             }
             uplinkAlsaDevice = chosenDev
-            injectionStatus = "تزریق Uplink: ALSA PCM (device $chosenDev @ ${chosenRate}Hz) [tried=${triedResults.joinToString(",")}]"
+            injectionStatus = "تزریق Uplink: ALSA PCM (hw:$chosenCard,$chosenDev @ ${chosenRate}Hz) [tried=${triedResults.joinToString(",")}]"
             val out = proc!!.outputStream
             // نگهبان گرفتگی: اگر نوشتن روی دستگاه قفل شود (نه خطا بدهد)، پروسه را
             // می‌بندیم تا نخ اصلی در write گیر نکند. این حالت روی J2 دیده شد:
@@ -1329,7 +1332,7 @@ class CallAudioRouter(
                     try { Thread.sleep(500) } catch (_: Exception) { break }
                     if (System.currentTimeMillis() - lastWriteAt.get() > 2500L) {
                         stalled = true
-                        injectionStatus = "تزریق Uplink متوقف شد: دستگاه ALSA داده را مصرف نمی‌کند (device $chosenDev)"
+                        injectionStatus = "تزریق Uplink متوقف شد: دستگاه ALSA داده را مصرف نمی‌کند (hw:$chosenCard,$chosenDev)"
                         try { proc?.destroy() } catch (_: Exception) {}
                         break
                     }
@@ -1416,11 +1419,13 @@ class CallAudioRouter(
     }
 
     /**
-     * دستگاه‌های PCM از /proc/asound/pcm، مرتب‌شده بر اساس احتمال مسیر تماس.
+     * کارت/دستگاه‌های PCM پخش از /proc/asound/pcm، مرتب‌شده بر اساس احتمال مسیر تماس.
+     * شمارهٔ کارت و دستگاه هر دو از خود دستگاه خوانده می‌شود؛ هیچ شماره‌ای حدس زده نمی‌شود.
      * نام دستگاه واقعیت را می‌گوید: dummy/bluetooth مصرف نمی‌شوند؛ voice/call/modem اول.
+     * روی J2 (Exynos 3475) یک کارت و یک خط I2S وجود دارد، پس همهٔ PCMها روی کارت ۰ هستند.
      */
-    private fun rankedPcmPlaybackDevices(): List<Int> {
-        val ranked = ArrayList<Pair<Int, Int>>()
+    private fun rankedPcmPlaybackDevices(): List<Pair<Int, Int>> {
+        val ranked = ArrayList<Triple<Int, Int, Int>>()
         try {
             val txt = try {
                 java.io.File("/proc/asound/pcm").readText()
@@ -1429,6 +1434,7 @@ class CallAudioRouter(
             }
             for (line in txt.lineSequence()) {
                 val m = Regex("^(\\d+)-(\\d+):\\s*(.*)$").find(line.trim()) ?: continue
+                val card = m.groupValues[1].toIntOrNull() ?: continue
                 val dev = m.groupValues[2].toIntOrNull() ?: continue
                 val rest = m.groupValues[3].lowercase()
                 if (!rest.contains("playback")) continue
@@ -1438,11 +1444,13 @@ class CallAudioRouter(
                     rest.contains("aif2") -> 5
                     else -> 20
                 }
-                ranked += dev to score
+                ranked += Triple(card, dev, score)
             }
         } catch (_: Throwable) {}
-        val explicit = ranked.sortedBy { it.second }.map { it.first }
-        return (explicit + listOf(8, 0, 1, 2, 3, 4, 5, 6, 7)).distinct()
+        val explicit = ranked.sortedBy { it.third }.map { it.first to it.second }
+        if (explicit.isNotEmpty()) return explicit
+        // فقط وقتی /proc/asound/pcm خوانده نشد: کارت ۰، دستگاه‌های ۰..۴
+        return (0..4).map { 0 to it }
     }
 
     private fun playoutLoop() {

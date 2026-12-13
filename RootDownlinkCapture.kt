@@ -698,26 +698,76 @@ class DownlinkCapture(
         }
     }
 
-    /** ضبط از PCM تماس ALSA (Exynos): tinycap روی hw:0,2. */
+    /** ضبط از PCM تماس ALSA (Exynos): tinycap روی دستگاه ضبط واقعی کارت صدا. */
     private inner class AlsaSource : Source {
         private var proc: Process? = null
         private var stdout: InputStream? = null
         @Volatile private var ready = false
         @Volatile var failure: String? = null
         @Volatile var alsaStderr: String = ""
+        @Volatile var pcmLabel: String = ""
         @Volatile private var stderrThread: Thread? = null
+
+        /**
+         * کارت/دستگاه ضبط از /proc/asound/pcm خوانده می‌شود، نه از شمارهٔ ثابت.
+         * روی J2 یک کارت و یک خط I2S/AIF2 وجود دارد؛ خط تماس همان AIF2 است.
+         * ترتیب اولویت: voice/call/modem، سپس aif2، سپس بقیه؛ dummy/bluetooth آخر.
+         */
+        private fun resolveCapturePcm(): Pair<Int, Int> {
+            val txt = try {
+                File("/proc/asound/pcm").readText()
+            } catch (_: Throwable) {
+                try {
+                    val p = ProcessBuilder("su", "-c", "cat /proc/asound/pcm")
+                        .redirectErrorStream(true).start()
+                    val t = p.inputStream.bufferedReader().use { it.readText() }
+                    try { p.waitFor() } catch (_: Throwable) {}
+                    t
+                } catch (_: Throwable) { "" }
+            }
+            var bestScore = Int.MAX_VALUE
+            var bestCard = -1
+            var bestDev = -1
+            for (line in txt.lineSequence()) {
+                val m = Regex("^(\\d+)-(\\d+):\\s*(.*)$").find(line.trim()) ?: continue
+                val card = m.groupValues[1].toIntOrNull() ?: continue
+                val dev = m.groupValues[2].toIntOrNull() ?: continue
+                val rest = m.groupValues[3].lowercase()
+                if (!rest.contains("capture")) continue
+                val score = when {
+                    rest.contains("dummy") || rest.contains("bluetooth") || rest.contains(" bt") -> 90
+                    rest.contains("voice") || rest.contains("call") || rest.contains("modem") -> 0
+                    rest.contains("aif2") -> 5
+                    else -> 20
+                }
+                if (score < bestScore) {
+                    bestScore = score
+                    bestCard = card
+                    bestDev = dev
+                }
+            }
+            if (bestCard >= 0) {
+                pcmLabel = "hw:$bestCard,$bestDev"
+                return bestCard to bestDev
+            }
+            // /proc/asound/pcm خوانده نشد: همان مسیر پیش‌فرض قبلی، با برچسب صریح.
+            pcmLabel = "hw:0,2 (fallback)"
+            return 0 to 2
+        }
 
         fun open(): Boolean {
             val bin = "/data/local/tmp/tinycap"
+            val (card, dev) = resolveCapturePcm()
             // tinycap به stdout فقط وقتی نام فایل "--" باشد می‌نویسد، اما آنگاه گزینه‌ها نادیده گرفته می‌شوند.
             // پس از /dev/stdout استفاده می‌کنیم تا گزینه‌های کارت/دستگاه هم اعمال شوند.
-            val cmd = "$bin /dev/stdout -D 0 -d 2 -c 1 -r $RATE -b 16 -p 320 -n 4"
+            val cmd = "$bin /dev/stdout -D $card -d $dev -c 1 -r $RATE -b 16 -p 320 -n 4"
             return try {
                 val p = ProcessBuilder("su", "-c", cmd).start()
                 proc = p
                 stdout = p.inputStream
                 stderrThread = thread(name = "SamenAlsaCapErr", isDaemon = true) {
                     val sb = StringBuilder()
+                    alsaStderr = "pcm=$pcmLabel\n"
                     try {
                         val reader = BufferedReader(InputStreamReader(p.errorStream))
                         var line = reader.readLine()
@@ -735,7 +785,7 @@ class DownlinkCapture(
                         failure = null
                     }
                     // store stderr in a field for diagnostics
-                    alsaStderr = sb.toString()
+                    alsaStderr = "pcm=$pcmLabel\n" + sb.toString()
                 }
                 Thread.sleep(300)
                 if (!p.isAliveCompat()) {
