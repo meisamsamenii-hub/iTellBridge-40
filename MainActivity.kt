@@ -478,6 +478,118 @@ class MainActivity : AppCompatActivity() {
         return dashboardPro.buildRootView()
     }
 
+    private val audioReportRequest = 26315
+    private var audioScanRunning = false
+
+    private fun showJ2AudioCheck() {
+        if (audioScanRunning) {
+            Toast.makeText(this, "بررسی در حال اجراست", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("بررسی سیستم صوتی J2")
+            .setMessage("وضعیت فعلی را انتخاب کنید. با مجوز SuperSU فقط مشخصات سخت‌افزار و مسیرهای صدا خوانده می‌شود. هیچ صدایی ضبط یا ارسال نمی‌شود. هنگام بررسی برنامه را باز نگه دارید.")
+            .setPositiveButton("حین تماس") { _, _ -> collectJ2Report("call") }
+            .setNegativeButton("بدون تماس") { _, _ -> collectJ2Report("idle") }
+            .setNeutralButton("لغو", null).show()
+    }
+
+    private fun collectJ2Report(stage: String) {
+        audioScanRunning = true
+        Toast.makeText(this, "در حال بررسی… در صورت درخواست، دسترسی SuperSU را تأیید کنید.", Toast.LENGTH_LONG).show()
+        kotlin.concurrent.thread(name = "J2AudioCheck") {
+            val result = runCatching {
+                val script = """
+                    PATH=/system/bin:/system/xbin:/vendor/bin
+                    export PATH
+                    id
+                    getprop ro.board.platform
+                    getprop ro.hardware
+                    for f in /proc/asound/cards /proc/asound/pcm /proc/asound/card*/pcm*/sub*/hw_params; do
+                        if [ -r "${'$'}f" ]; then echo "${'$'}f"; cat "${'$'}f"; fi
+                    done
+                    ls /dev/snd /system/lib/hw/audio* /system/etc/*mixer*
+                    for f in /system/etc/audio_policy.conf /system/etc/*mixer*.xml /vendor/etc/*mixer*.xml; do
+                        if [ -r "${'$'}f" ]; then
+                            echo "${'$'}f"
+                            grep -iE 'voice|telephony|incall|in.call|call.rec|modem' "${'$'}f"
+                        fi
+                    done
+                    if command -v tinymix >/dev/null 2>&1; then tinymix; else echo 'tinymix unavailable'; fi
+                    echo J2_SCAN_DONE
+                """.trimIndent()
+                val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+                val watchdog = java.util.Timer(true)
+                try {
+                    watchdog.schedule(object : java.util.TimerTask() {
+                        override fun run() { process.destroy() }
+                    }, 45000L)
+                    process.outputStream.close()
+                    val output = process.inputStream.bufferedReader().use { it.readText() }
+                    check(process.waitFor() == 0 && output.contains("uid=0") && output.contains("J2_SCAN_DONE")) {
+                        "مجوز روت تأیید نشد یا بررسی کامل نشد. تنظیمات SuperSU را بررسی کنید."
+                    }
+                    val report = "J2 audio / manual stage=$stage\nModel=${Build.MODEL}\nBuild=${Build.DISPLAY}\nAndroid=${Build.VERSION.RELEASE}\n$output"
+                    java.io.File(cacheDir, "j2-audio-report.txt").writeText(report)
+                    report
+                } finally {
+                    watchdog.cancel()
+                    process.destroy()
+                }
+            }
+            runOnUiThread {
+                audioScanRunning = false
+                if (!isFinishing && !isDestroyed) {
+                    result.onSuccess { report ->
+                        AlertDialog.Builder(this)
+                            .setTitle("گزارش صوتی J2")
+                            .setMessage(report)
+                            .setNegativeButton("بستن", null)
+                            .setNeutralButton("کپی") { _, _ ->
+                                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("J2", report))
+                                Toast.makeText(this, "گزارش کپی شد", Toast.LENGTH_SHORT).show()
+                            }
+                            .setPositiveButton("ذخیره") { _, _ ->
+                                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TITLE, "J2-$stage.txt")
+                                }
+                                try {
+                                    startActivityForResult(intent, audioReportRequest)
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    Toast.makeText(this, "انتخابگر فایل در دسترس نیست. از گزینه کپی استفاده کنید.", Toast.LENGTH_LONG).show()
+                                }
+                            }.show()
+                    }.onFailure {
+                        Toast.makeText(this, "خطای بررسی J2 — ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    @Deprecated("Legacy document picker for the J2 report")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != audioReportRequest || resultCode != android.app.Activity.RESULT_OK) return
+        val uri = data?.data ?: return
+        kotlin.concurrent.thread(name = "J2ReportSave") {
+            val message = try {
+                val file = java.io.File(cacheDir, "j2-audio-report.txt")
+                file.inputStream().use { input ->
+                    checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { output -> input.copyTo(output) }
+                }
+                file.delete()
+                "گزارش ذخیره شد"
+            } catch (_: Exception) {
+                "ذخیره انجام نشد. دوباره بررسی کنید یا از گزینه کپی استفاده کنید."
+            }
+            runOnUiThread { Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show() }
+        }
+    }
+
     private fun showProSettingsDialog() {
         val isHost = (deviceRole == RoleOnboardingManager.ROLE_HOST)
         val items = mutableListOf<String>()
@@ -502,6 +614,7 @@ class MainActivity : AppCompatActivity() {
             items.add("🖼 مجوز نمایش تمام‌صفحه تماس")
             items.add("⛔ قطع دستی اتصال")
         } else {
+            items.add("بررسی سیستم صوتی J2")
             items.add("📷 نمایش کد QR اتصال سریع برای گوشی دوم")
             items.add("📡 فعال‌سازی خواندن کدهای USSD (Accessibility)")
             items.add("🔔 مجوز پاسخ و قطع تماس (مخصوص اندروید ۵ تا ۸)")
@@ -519,6 +632,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(items.toTypedArray()) { _, which ->
                 val chosen = items[which]
                 when {
+                    isHost && chosen == "بررسی سیستم صوتی J2" -> showJ2AudioCheck()
                     chosen.contains("حذف اکوی مکالمه") -> {
                         val prefs = getSharedPreferences("itell_cfg", Context.MODE_PRIVATE)
                         val next = (prefs.getInt("echo_mode", CallAudioRouter.ECHO_AUTO) + 1) % 3
